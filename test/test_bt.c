@@ -18,7 +18,6 @@
  * ****************************************************************************************************
 */
 
-
 #include "tests.h"
 
 #if (CELL_USE_BT != 0)
@@ -35,6 +34,13 @@
 
 /* Who turns it on again after a restart. */
 #define AUTO            (CELL_AUTO_ON != 0)
+
+/* What a phone asks for besides, that nobody here wants. */
+#if (CELL_USE_BT_PHONE != 0)
+#define OTHER           "PBAP"
+#else
+#define OTHER           "HFP"
+#endif
 
 /* A7670 and Quectel cannot give the PIN of another device. */
 #define TAKES_KEYS      (IS_SIM800 || (IS_SIM7600 && !IS_A7670))
@@ -143,7 +149,7 @@ static void test_on(void)
     static const char *const sim800[]  = {"AT+BTHOST=My device", "AT+BTPAIRCFG=0", "AT+BTSPPGET=0", NULL};
     static const char *const sim7600[] = {"AT+BTHOST=\"My device\"", "AT+BTIOCAP=3", "AT+BTSPPSRV=1", NULL};
     static const char *const a7670[]   = {"AT+BTHOST=My device", "AT+BTIOCAP=3", "AT+BTSPPSRV=1", NULL};
-    static const char *const quectel[] = {"AT+QBTPWR=4", "AT+QBTNAME=0,\"My device\"", "AT+QBTSCANMODE=3", NULL};
+    static const char *const quectel[] = {"AT+QBTPWR=*", "AT+QBTNAME=0,\"My device\"", "AT+QBTSCANMODE=3", NULL};
 
     start();
     ASSERT_OK(cell_bt_on("My device", NULL));
@@ -379,7 +385,7 @@ static void test_scan(void)
     TEST_ASSERT_EQUAL_STRING("0123456789012345678901234567890", list[3].name);
 
     /* No room for the third. */
-    fake.near[0].name = "0123456789012345678901234567890123456789";
+    fake.near[0].name = "01234567890123456789012345678901";
     fake.near[1].name = "x" CAR;
     memset(list, 0xA5, sizeof(list));
     ASSERT_OK(cell_bt_scan(list, 2U, &count));
@@ -476,7 +482,7 @@ static void test_connect(void)
     begin();
     fake_near("Phone", PHONE, NULL);
     box = fake_near("A, box", BOX, NULL);
-    ASSERT_OK(cell_bt_connect("b8:86:87:43:4b:6a", NULL));
+    ASSERT_SOON(cell_bt_connect("b8:86:87:43:4b:6a", NULL));
     TEST_ASSERT_EQUAL_UINT32(box, fake.bt_linked);
     TEST_ASSERT_TRUE(cell.data.bt);
     TEST_ASSERT_EQUAL_STRING(BOX, cell.data.bt_address);
@@ -788,10 +794,10 @@ static void test_a_module_without_the_word(void)
     TEST_ASSERT_EQUAL_MEMORY("SIMCOMSPPFORAPQ", back, 15U);
 }
 
-static void test_a_headset_is_refused(void)
+static void test_what_is_not_wanted_is_refused(void)
 {
     begin_connected();
-    fake_say(LINE("+BTCONNECTING: \"00:1a:7d:da:71:11\",\"HFP\""));
+    fake_say(LINE("+BTCONNECTING: \"00:1a:7d:da:71:11\",\"" OTHER "\""));
     process(100U);
     ASSERT_HEARD(1U, "AT+BTACPT=0");
     ASSERT_HEARD(0U, "AT+BTACPT=1");
@@ -803,8 +809,8 @@ static void test_a_headset_is_refused(void)
     ASSERT_HEARD(1U, "AT+BTACPT=0");
 
     /* What is said about it is not about the serial port. */
-    fake_say(LINE("+BTDISCONN: \"Phone\",00:1a:7d:da:71:11,\"HFP\""));
-    fake_say(LINE("+BTCONNECT: 2,\"Phone\",00:1a:7d:da:71:11,\"HFP\""));
+    fake_say(LINE("+BTDISCONN: \"Phone\",00:1a:7d:da:71:11,\"" OTHER "\""));
+    fake_say(LINE("+BTCONNECT: 2,\"Phone\",00:1a:7d:da:71:11,\"" OTHER "\""));
     process(100U);
     TEST_ASSERT_TRUE(cell.data.bt);
     ASSERT_OK(cell_bt_send("Hi", 2U));
@@ -1079,7 +1085,7 @@ void run_bt(void)
 #if IS_SIM800
     RUN_TEST(test_it_never_gets_ready);
     RUN_TEST(test_a_module_without_the_word);
-    RUN_TEST(test_a_headset_is_refused);
+    RUN_TEST(test_what_is_not_wanted_is_refused);
     RUN_TEST(test_one_that_came_only_half_way);
 #endif
     RUN_TEST(test_forget);

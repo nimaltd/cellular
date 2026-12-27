@@ -60,7 +60,8 @@ jobs:
       - name: Compile for each module, with one part at a time
         run: |
           for module in SIM800 SIM7600 A7670 QUECTEL; do
-            for parts in "" SMS CALL TCP "TCP UDP" "TCP HTTP" "TCP FTP" "TCP MQTT" FILE AUDIO BT; do
+            for parts in "" SMS CALL TCP "TCP UDP" "TCP HTTP" "TCP FTP" "TCP MQTT" FILE AUDIO \
+                         BT "BT BT_PHONE" "BT BT_MUSIC" "BT BT_FILE" BLE "BT BLE"; do
               for power in KEY SWITCH; do
                 MODULE=$module PARTS=$parts POWER=$power sh test/arm_build.sh
               done

@@ -90,6 +90,12 @@ static void       cell_check(void);
 static const char *cell_answered(const char *name);
 static bool       cell_has_network(const char *name, bool *roaming);
 static void       cell_tell(void);
+#if (CELL_USE_BT != 0) || (CELL_USE_BLE != 0)
+static void       cell_tell_link(bool *told, bool now, bool begins, cell_event_t event);
+#endif
+#if (CELL_USE_CALL != 0) || (CELL_USE_BT_PHONE != 0)
+static cell_call_t cell_call_state(int32_t state);
+#endif
 static cell_err_t cell_talk(const void *data, uint16_t len, const char *expect, uint32_t timeout_ms,
                             const char *format, va_list args);
 static uint32_t   cell_digit(char c);
@@ -182,6 +188,15 @@ void cell_process(void)
 #if (CELL_USE_SMS != 0)
         cell_sms_tell();
 #endif
+#if (CELL_USE_BT_PHONE != 0)
+        cell_bt_phone_tell();
+#endif
+#if (CELL_USE_BT_FILE != 0)
+        cell_bt_file_tell();
+#endif
+#if (CELL_USE_BLE != 0)
+        cell_ble_tell();
+#endif
 #if (CELL_USE_MQTT != 0)
         cell_mqtt_watch();
 #endif
@@ -251,6 +266,9 @@ cell_err_t cell_off(void)
             cell.priv.net    = false;
 #if (CELL_USE_BT != 0)
             cell.priv.bt_wanted = false;
+#endif
+#if (CELL_USE_BLE != 0)
+            cell.priv.ble_wanted = false;
 #endif
 
             /* A command first: it lets the module leave the network and close its files. */
@@ -1055,6 +1073,7 @@ bool cell_ucs2(char *out, size_t size, size_t *len, const char *hex, size_t coun
 bool cell_is_name(const char *name)
 {
     const char *next = name;
+    bool       good;
 
     while (((*next >= 'a') && (*next <= 'z')) || ((*next >= 'A') && (*next <= 'Z')) ||
            ((*next >= '0') && (*next <= '9')) || (*next == '.') || (*next == '_') || (*next == '-'))
@@ -1062,8 +1081,62 @@ bool cell_is_name(const char *name)
         next++;
     }
 
-    return (*next == '\0') && (next != name) && ((size_t)(next - name) <= CELL_NAME_MAX);
+    good = (*next == '\0') && (next != name) && ((size_t)(next - name) <= CELL_NAME_MAX);
+
+#if (CELL_USE_BT_FILE != 0)
+    /* One that came over Bluetooth has the name the phone gave it. A comma would end it in a command. */
+    if (strncmp(name, CELL_BT_FOLDER, strlen(CELL_BT_FOLDER)) == 0)
+    {
+        next = &name[strlen(CELL_BT_FOLDER)];
+        good = (*next != '\0') && (strlen(name) < CELL_BT_FILE_SIZE) && cell_plain(next) &&
+               (strpbrk(next, ",:/\\") == NULL);
+    }
+#endif
+
+    return good;
 }
+
+#if (CELL_USE_CALL != 0) || (CELL_USE_BT_PHONE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief See how a call goes, and whom it is with, in the list the module has just answered with.
+ *
+ * @param[in]     name    How its lines begin.
+ * @param[in,out] number  Whom it is with, CELL_NUMBER_SIZE bytes. As it was when there is no call.
+ * @return How it goes, CELL_CALL_NONE for none.
+ */
+cell_call_t cell_call_read(const char *name, char *number)
+{
+    const char  *line  = cell_find(name);
+    const char  *found = NULL;
+    int32_t     state  = -1;
+    cell_call_t call   = CELL_CALL_NONE;
+
+    /* +CLCC: 1,1,4,0,0,"+10000000000",145 has the state third and the kind fourth. A 4G module lists its
+       internet too, as another kind. A 0 alone is no call. */
+    while (*line != '\0')
+    {
+        if ((cell_int(line, 0U) > 0) && (cell_int(line, 3U) == 0) &&
+            ((found == NULL) || (cell_int(line, 2U) < state)))
+        {
+            /* The one being talked to comes before one that waits. */
+            found = line;
+            state = cell_int(line, 2U);
+        }
+
+        line = &line[strcspn(line, "\n")];
+        line = &line[strspn(line, "\n")];
+    }
+
+    if (found != NULL)
+    {
+        cell_text(found, 5U, number, CELL_NUMBER_SIZE);
+        call = cell_call_state(state);
+    }
+
+    return call;
+}
+#endif
 
 /*****************************************************************************************************/
 /**
@@ -1552,6 +1625,9 @@ static void cell_lost(void)
 #if (CELL_USE_BT != 0)
     cell_bt_drop();
 #endif
+#if (CELL_USE_BLE != 0)
+    cell_ble_drop();
+#endif
 }
 
 /*****************************************************************************************************/
@@ -1589,6 +1665,9 @@ static void cell_watch(void)
 #endif
 #if (CELL_USE_BT != 0)
         cell_bt_watch();
+#endif
+#if (CELL_USE_BLE != 0)
+        cell_ble_watch();
 #endif
     }
     else
@@ -1735,14 +1814,20 @@ static bool cell_has_network(const char *name, bool *roaming)
 static void cell_tell(void)
 {
     /* What ends, from the inside out. Then what begins, from the outside in. */
-#if (CELL_USE_BT != 0)
-    if (cell.priv.told_bt && !cell.data.bt)
-    {
-        cell.priv.told_bt = false;
-        cell_event_cb(CELL_EVENT_BT_CLOSED);
-    }
-
+#if (CELL_USE_BLE != 0)
+    cell_tell_link(&cell.priv.told_ble, cell.data.ble, false, CELL_EVENT_BLE_CLOSED);
 #endif
+#if (CELL_USE_BT_MUSIC != 0)
+    cell_tell_link(&cell.priv.told_bt_music, cell.data.bt_music, false, CELL_EVENT_MUSIC_CLOSED);
+#endif
+#if (CELL_USE_BT_PHONE != 0)
+    cell_tell_link(&cell.priv.told_bt_headset, cell.data.bt_headset, false, CELL_EVENT_HEADSET_CLOSED);
+    cell_tell_link(&cell.priv.told_bt_phone, cell.data.bt_phone, false, CELL_EVENT_PHONE_CLOSED);
+#endif
+#if (CELL_USE_BT != 0)
+    cell_tell_link(&cell.priv.told_bt, cell.data.bt, false, CELL_EVENT_BT_CLOSED);
+#endif
+
     if (cell.priv.told_online && !cell.data.online)
     {
         cell.priv.told_online = false;
@@ -1782,13 +1867,79 @@ static void cell_tell(void)
 #endif
 
 #if (CELL_USE_BT != 0)
-    if (!cell.priv.told_bt && cell.data.bt)
-    {
-        cell.priv.told_bt = true;
-        cell_event_cb(CELL_EVENT_BT_CONNECTED);
-    }
+    cell_tell_link(&cell.priv.told_bt, cell.data.bt, true, CELL_EVENT_BT_CONNECTED);
+#endif
+#if (CELL_USE_BT_PHONE != 0)
+    cell_tell_link(&cell.priv.told_bt_phone, cell.data.bt_phone, true, CELL_EVENT_PHONE_CONNECTED);
+    cell_tell_link(&cell.priv.told_bt_headset, cell.data.bt_headset, true, CELL_EVENT_HEADSET_CONNECTED);
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+    cell_tell_link(&cell.priv.told_bt_music, cell.data.bt_music, true, CELL_EVENT_MUSIC_CONNECTED);
+#endif
+#if (CELL_USE_BLE != 0)
+    cell_tell_link(&cell.priv.told_ble, cell.data.ble, true, CELL_EVENT_BLE_CONNECTED);
 #endif
 }
+
+#if (CELL_USE_BT != 0) || (CELL_USE_BLE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Tell the user of a Bluetooth connection that has begun, or of one that is over.
+ *
+ * @param[in,out] told    Whether the user takes it for there.
+ * @param[in]     now     Whether it is.
+ * @param[in]     begins  true to tell of a beginning, false to tell of an end.
+ * @param[in]     event   What to say.
+ */
+static void cell_tell_link(bool *told, bool now, bool begins, cell_event_t event)
+{
+    if ((*told != now) && (now == begins))
+    {
+        *told = now;
+        cell_event_cb(event);
+    }
+}
+#endif
+
+#if (CELL_USE_CALL != 0) || (CELL_USE_BT_PHONE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Say how a call goes, from the number the module has for it.
+ *
+ * @param[in] state  The number.
+ * @return How it goes.
+ */
+static cell_call_t cell_call_state(int32_t state)
+{
+    cell_call_t call;
+
+    switch (state)
+    {
+        case 0:
+            call = CELL_CALL_ACTIVE;
+            break;
+
+        case 1:
+            call = CELL_CALL_HELD;
+            break;
+
+        case 2:
+            call = CELL_CALL_DIALING;
+            break;
+
+        case 3:
+            call = CELL_CALL_RINGING;
+            break;
+
+        default:
+            /* 4 comes in, and 5 waits behind another one. */
+            call = CELL_CALL_INCOMING;
+            break;
+    }
+
+    return call;
+}
+#endif
 
 /*****************************************************************************************************/
 /**

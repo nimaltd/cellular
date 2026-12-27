@@ -70,6 +70,13 @@
 #define CELL_USE_FILE           1
 #define CELL_USE_AUDIO          1
 #define CELL_USE_BT             0
+#define CELL_USE_BLE            0
+
+/* More of Bluetooth, each with CELL_USE_BT: the calls of a phone, and a headset for
+   your own. The music of a phone. Sending files, and getting them. */
+#define CELL_USE_BT_PHONE       0
+#define CELL_USE_BT_MUSIC       0
+#define CELL_USE_BT_FILE        0
 
 /* Room for the text of one message that comes in, in bytes, 32 or more. A plain
    message has up to 160 characters, and a long one is put together from its parts.
@@ -82,6 +89,13 @@
 
 /* Room for what comes over Bluetooth until you read it, in bytes, 64 to 32768. */
 #define CELL_BT_SIZE            256U
+
+/* For BLE: how many characteristics your table has at most, 1 to 32, the longest
+   value of one, 20 to 244 bytes, and room for the values that come until
+   cell_process() gives them to you, in bytes. Each has 2 more there. */
+#define CELL_BLE_COUNT          8U
+#define CELL_BLE_VALUE          20U
+#define CELL_BLE_SIZE           256U
 
 /* USER CODE END CELL_CONFIGURATION */
 

@@ -34,10 +34,23 @@
  * ****************************************************************************************************
 */
 
-#define MEMORY                      1024U
+#define MEMORY                      ((CELL_USE_BLE != 0) ? 1280U : 1024U)
 
 #define ASSERT_ERR(expected, err)   TEST_ASSERT_EQUAL_INT((expected), (err))
 #define ASSERT_OK(err)              ASSERT_ERR(CELL_ERR_NONE, (err))
+
+/* It works, and not only because the wait for it is over. */
+#define ASSERT_SOON(call)                                   \
+    do                                                      \
+    {                                                       \
+        uint32_t since = fake_now();                        \
+        ASSERT_OK(call);                                    \
+        TEST_ASSERT_LESS_THAN_UINT32(10000U, fake_now() - since); \
+    }                                                       \
+    while (0)
+
+/* What Quectel turns on with the serial port. */
+#define QBT                         (4U + ((CELL_USE_BT_PHONE != 0) ? 8U : 0U) + ((CELL_USE_BT_MUSIC != 0) ? 16U : 0U))
 
 /* An assert_param() has to stop this one. */
 #define ASSERT_STOPS(call)                                  \
@@ -110,5 +123,9 @@ void run_ftp(void);
 void run_mqtt(void);
 void run_file(void);
 void run_bt(void);
+void run_bt_phone(void);
+void run_bt_music(void);
+void run_bt_file(void);
+void run_ble(void);
 
 #endif /* TESTS_H */

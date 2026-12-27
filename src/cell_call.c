@@ -44,9 +44,8 @@
  * ****************************************************************************************************
 */
 
-static cell_err_t  cell_call_begin(void);
-static void        cell_call_look(uint32_t ago);
-static cell_call_t cell_call_state(int32_t state);
+static cell_err_t cell_call_begin(void);
+static void       cell_call_look(uint32_t ago);
 
 /*
  * ****************************************************************************************************
@@ -221,40 +220,14 @@ __weak void cell_call_key_cb(char key)
  */
 void cell_call_watch(void)
 {
-    int32_t    state  = -1;
-    const char *found = NULL;
-    const char *line;
-
     if (cell.priv.ring && cell_over(cell.priv.ring_asked, CELL_CALL_LOOK_MS))
     {
         cell_call_look(0U);
 
         if (cell_send("OK", CELL_ANSWER_MS, "AT+CLCC") == CELL_ERR_NONE)
         {
-            /* +CLCC: 1,1,4,0,0,"+10000000000",145 has the state third and the kind fourth. A 4G module
-               lists its internet too, as another kind. */
-            line = cell_find("+CLCC:");
-
-            while (*line != '\0')
-            {
-                if ((cell_int(line, 3U) == 0) && ((found == NULL) || (cell_int(line, 2U) < state)))
-                {
-                    /* The one being talked to comes before one that waits. */
-                    found = line;
-                    state = cell_int(line, 2U);
-                }
-
-                line = &line[strcspn(line, "\n")];
-                line = &line[strspn(line, "\n")];
-            }
-
-            if (found != NULL)
-            {
-                cell_text(found, 5U, cell.data.number, sizeof(cell.data.number));
-            }
-
-            cell.data.call = (found != NULL) ? cell_call_state(state) : CELL_CALL_NONE;
-            cell.priv.ring = (found != NULL);
+            cell.data.call = cell_call_read("+CLCC:", cell.data.number);
+            cell.priv.ring = (cell.data.call != CELL_CALL_NONE);
         }
     }
 }
@@ -348,44 +321,6 @@ static void cell_call_look(uint32_t ago)
 {
     cell.priv.ring       = true;
     cell.priv.ring_asked = HAL_GetTick() - ago;
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Say how a call goes, from the number the module has for it.
- *
- * @param[in] state  The number.
- * @return How it goes.
- */
-static cell_call_t cell_call_state(int32_t state)
-{
-    cell_call_t call;
-
-    switch (state)
-    {
-        case 0:
-            call = CELL_CALL_ACTIVE;
-            break;
-
-        case 1:
-            call = CELL_CALL_HELD;
-            break;
-
-        case 2:
-            call = CELL_CALL_DIALING;
-            break;
-
-        case 3:
-            call = CELL_CALL_RINGING;
-            break;
-
-        default:
-            /* 4 comes in, and 5 waits behind another one. */
-            call = CELL_CALL_INCOMING;
-            break;
-    }
-
-    return call;
 }
 
 #endif /* CELL_USE_CALL */

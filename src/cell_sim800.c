@@ -52,9 +52,12 @@
 #define CELL_SIM800_BT_IDLE     5
 #define CELL_SIM800_BT_MS       10000U
 
-/* The number of the serial port among all that Bluetooth can do, and its name. */
-#define CELL_SIM800_BT_SPP      4
-#define CELL_SIM800_BT_NAME     "\"SPP\""
+/* What a device can be, by the number of its kind in the library, and how the module numbers that. */
+#define CELL_SIM800_PLACE(kind) ((kind) - CELL_BT_LINK)
+#define CELL_SIM800_BT_PROFILES {4U, 2U, 6U, 1U}
+
+/* The buttons for music, which connect behind the sound. */
+#define CELL_SIM800_BT_BUTTONS  "\"AVRCP"
 
 /* The most bytes at a time. */
 #define CELL_SIM800_BT_PIECE    1024U
@@ -66,8 +69,13 @@
 /* What it can ask. */
 #define CELL_SIM800_ASKS_CODE   1U      /* Both ends show the same number. Is it so?      */
 #define CELL_SIM800_ASKS_PIN    2U      /* The PIN of the other device.                   */
-#define CELL_SIM800_ASKS_SPP    3U      /* Somebody wants to connect.                     */
-#define CELL_SIM800_ASKS_OTHER  4U      /* To something else, such as the sound of calls. */
+#define CELL_SIM800_ASKS_IN     3U      /* Somebody wants to connect.                     */
+#define CELL_SIM800_ASKS_OTHER  4U      /* To something that is not wanted, or taken.     */
+#define CELL_SIM800_ASKS_FILE   5U      /* A file wants to come.                          */
+#define CELL_SIM800_ASKS_NOT    6U      /* One that has to stay out.                      */
+
+/* Where the sound of a call goes for a headset. */
+#define CELL_SIM800_BT_SOUND    5
 
 /*
  * ****************************************************************************************************
@@ -123,12 +131,24 @@ static void       cell_sim800_on_file(atc_t *handle, const atc_message_t *messag
 #endif
 #if (CELL_USE_BT != 0)
 static cell_err_t cell_sim800_bt_until(int32_t state);
+static uint8_t    cell_sim800_bt_kind(const char *line);
+#if (CELL_USE_BT_PHONE != 0)
+static cell_call_t cell_sim800_bt_call(char *number);
+#endif
+static void       cell_sim800_bt_linked(uint8_t kind, const char *address);
 static void       cell_sim800_on_known(atc_t *handle, const atc_message_t *message);
 static void       cell_sim800_on_pairing(atc_t *handle, const atc_message_t *message);
 static void       cell_sim800_on_connecting(atc_t *handle, const atc_message_t *message);
 static void       cell_sim800_on_connected(atc_t *handle, const atc_message_t *message);
 static void       cell_sim800_on_disconnected(atc_t *handle, const atc_message_t *message);
 static void       cell_sim800_on_text(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+static void       cell_sim800_on_sound(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_BT_FILE != 0)
+static void       cell_sim800_on_push(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_pushed(atc_t *handle, const atc_message_t *message);
 #endif
 
 /*
@@ -173,6 +193,18 @@ const atc_event_t cell_module_events[] =
     {"+BTCONNECT:", cell_sim800_on_connected},
     {"+BTDISCONN:", cell_sim800_on_disconnected},
     {"+BTSPPDATA: <id>,<len>,", cell_sim800_on_text},
+#endif
+#if (CELL_USE_BT_PHONE != 0)
+    {"BTRING", cell_on_bt_phone},
+    {"+BTCIND:", cell_on_bt_phone},
+    {"+BTCLCCS:", cell_on_bt_phone},
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+    {"+BTACI:", cell_sim800_on_sound},
+#endif
+#if (CELL_USE_BT_FILE != 0)
+    {"+BTOPPPUSHING:", cell_sim800_on_push},
+    {"+BTOPPPUSH:", cell_sim800_on_pushed},
 #endif
     {NULL, NULL},
 };
@@ -711,6 +743,10 @@ cell_err_t cell_module_bt_on(void)
         /* What comes is told at once, and others can see it. It is so already, if nobody changed it. */
         (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTSPPGET=0");
         (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTVIS=1");
+#if (CELL_USE_BT_MUSIC != 0)
+        /* It says when music begins and ends. */
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTACI=1");
+#endif
     }
 
     return err;
@@ -744,20 +780,23 @@ cell_err_t cell_module_bt_scan(bool on)
 /**
  * @brief Begin to connect to cell.priv.bt_target.
  *
+ * @param[in] kind  One of CELL_BT_LINK and those below it.
  * @return CELL_ERR_NONE when it is on its way, CELL_ERR_REFUSED when it did not pair, or another
  *         CELL_ERR_ value.
  */
-cell_err_t cell_module_bt_connect(void)
+cell_err_t cell_module_bt_connect(uint8_t kind)
 {
-    uint8_t    id;
-    cell_err_t err = cell_bt_meet(&id);
+    static const uint8_t profiles[] = CELL_SIM800_BT_PROFILES;
+    uint8_t              id;
+    cell_err_t           err = cell_bt_meet(&id);
 
     if (err == CELL_ERR_NONE)
     {
         /* It is we who connect, so nobody has to say the word. */
         cell.priv.bt_first = false;
-        cell.priv.bt_waits = CELL_BT_LINK;
-        err                = cell_send("OK", CELL_ANSWER_MS, "AT+BTCONNECT=%u,%d", id, CELL_SIM800_BT_SPP);
+        cell.priv.bt_waits = kind;
+
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTCONNECT=%u,%u", id, profiles[CELL_SIM800_PLACE(kind)]);
     }
 
     return err;
@@ -765,13 +804,15 @@ cell_err_t cell_module_bt_connect(void)
 
 /*****************************************************************************************************/
 /**
- * @brief Close the connection.
+ * @brief Close the connection of that kind.
  *
+ * @param[in] kind  One of CELL_BT_LINK and those below it.
  * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
  */
-cell_err_t cell_module_bt_disconnect(void)
+cell_err_t cell_module_bt_disconnect(uint8_t kind)
 {
-    return cell_send("+BTDISCONN:", CELL_ANSWER_MS, "AT+BTDISCONN=%u", cell.priv.bt_link);
+    return cell_send("+BTDISCONN:", CELL_ANSWER_MS, "AT+BTDISCONN=%u",
+                     cell.priv.bt_links[CELL_SIM800_PLACE(kind)]);
 }
 
 /*****************************************************************************************************/
@@ -826,8 +867,16 @@ void cell_module_bt_answer(uint8_t what)
             }
             break;
 
-        case CELL_SIM800_ASKS_SPP:
+        case CELL_SIM800_ASKS_IN:
             (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTACPT=1");
+            break;
+
+        case CELL_SIM800_ASKS_FILE:
+            (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTOPPACPT=1");
+            break;
+
+        case CELL_SIM800_ASKS_NOT:
+            (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTOPPACPT=0");
             break;
 
         default:
@@ -848,7 +897,152 @@ uint8_t cell_module_bt_known(void)
     cell.priv.bt_id = 0U;
     (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTSTATUS?");
 
-    return cell.priv.bt_id;
+    return (uint8_t)cell.priv.bt_id;
+}
+#endif
+
+#if (CELL_USE_BT_PHONE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Call a number with the phone.
+ *
+ * @param[in] number  The number, NULL for the last one.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_phone_dial(const char *number)
+{
+    return (number != NULL) ? cell_send("OK", CELL_ANSWER_MS, "AT+BTATD=%s", number)
+                            : cell_send("OK", CELL_ANSWER_MS, "AT+BTATDL");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer the phone's call.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_phone_answer(void)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BTATA");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief End it, or refuse it.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_phone_end(void)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BTATH");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send the tone of a key.
+ *
+ * @param[in] key  The key.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_phone_key(char key)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BTVTS=%c", key);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Say how loud it is here.
+ *
+ * @param[in] volume  0 to 15.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_phone_volume(uint8_t volume)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BTVGS=%u", volume);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Ask how the phone's call goes, for cell.data.
+ */
+void cell_module_bt_phone_look(void)
+{
+    if (cell.priv.bt_phone_new)
+    {
+        /* From now on it says when something changes. SIM800C has the second of these, and the others have
+           the first. */
+        cell.priv.bt_phone_new = false;
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTCIND=1");
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTCLCCS=1");
+    }
+
+    /* The same goes for the list of its calls. */
+    if (cell_send("OK", CELL_ANSWER_MS, "AT+BTCLCC?") == CELL_ERR_NONE)
+    {
+        if (cell.data.bt_phone)
+        {
+            cell.data.bt_call = cell_call_read("+BTCLCC:", cell.data.bt_number);
+        }
+    }
+    else if (cell_send("OK", CELL_ANSWER_MS, "AT+BTCLCCS") == CELL_ERR_NONE)
+    {
+        if (cell.data.bt_phone)
+        {
+            cell.data.bt_call = cell_sim800_bt_call(cell.data.bt_number);
+        }
+    }
+    else
+    {
+        /* It goes as it did. */
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send the sound of calls to the headset that has just connected. It comes back by itself.
+ */
+void cell_module_bt_headset(void)
+{
+    (void)cell_send("OK", CELL_ANSWER_MS, "AT+CHFA=%d", CELL_SIM800_BT_SOUND);
+}
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Let the phone do something with its music.
+ *
+ * @param[in] what  What.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_music(cell_bt_music_t what)
+{
+    /* The library has the numbers of this module. */
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BTAVRCOP=%d", (int)what);
+}
+#endif
+
+#if (CELL_USE_BT_FILE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Begin to send a file to cell.priv.bt_target.
+ *
+ * @param[in] name  The file.
+ * @return CELL_ERR_NONE when it is on its way, CELL_ERR_REFUSED when the device did not pair, or another
+ *         CELL_ERR_ value.
+ */
+cell_err_t cell_module_bt_file(const char *name)
+{
+    uint8_t    id;
+    cell_err_t err = cell_bt_meet(&id);
+
+    if (err == CELL_ERR_NONE)
+    {
+        cell.priv.bt_waits = CELL_BT_FILE;
+        err                = cell_send("OK", CELL_FILE_MS, "AT+BTOPPPUSH=%u,%s%s", id, CELL_FOLDER, name);
+    }
+
+    return err;
 }
 #endif
 
@@ -1045,6 +1239,143 @@ static cell_err_t cell_sim800_bt_until(int32_t state)
 
 /*****************************************************************************************************/
 /**
+ * @brief See what a connection is, by the last value of its line.
+ *
+ * @param[in] line  The line: +BTCONNECT: 1,"My phone",00:1a:7d:da:71:10,"SPP"
+ * @return One of CELL_BT_LINK and those below it, 0 for one that is not wanted.
+ */
+static uint8_t cell_sim800_bt_kind(const char *line)
+{
+    const char *name = strrchr(line, ',');
+    uint8_t    kind  = 0U;
+
+    /* A name may have anything in it, so only what stands behind it counts. */
+    name = (name != NULL) ? name : "";
+
+    if (strstr(name, "\"SPP\"") != NULL)
+    {
+        kind = CELL_BT_LINK;
+    }
+#if (CELL_USE_BT_PHONE != 0)
+    else if (strstr(name, "(AG)") != NULL)
+    {
+        /* The end that has the calls. */
+        kind = CELL_BT_PHONE;
+    }
+    else if ((strstr(name, "\"HFP\"") != NULL) || (strstr(name, "\"HSP\"") != NULL))
+    {
+        kind = CELL_BT_HEADSET;
+    }
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+    else if ((strstr(name, "\"A2DP") != NULL) || (strstr(name, CELL_SIM800_BT_BUTTONS) != NULL))
+    {
+        kind = CELL_BT_MUSIC;
+    }
+#endif
+    else
+    {
+        /* Not wanted. */
+    }
+
+    return kind;
+}
+
+#if (CELL_USE_BT_PHONE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief See how the phone's call goes, in the answer to AT+BTCLCCS.
+ *
+ * @param[in,out] number  Whom it is with, CELL_NUMBER_SIZE bytes. As it was when there is no call.
+ * @return How it goes, CELL_CALL_NONE for none.
+ */
+static cell_call_t cell_sim800_bt_call(char *number)
+{
+    const char  *line = cell_find("+BTCLCCS:");
+    cell_call_t call  = CELL_CALL_NONE;
+    cell_call_t next;
+
+    /* +BTCLCCS: 1,2,"+10000000000",1 has how it goes second. */
+    while (*line != '\0')
+    {
+        switch (cell_int(line, 1U))
+        {
+            case 1:
+                next = CELL_CALL_DIALING;
+                break;
+
+            case 2:
+                next = CELL_CALL_INCOMING;
+                break;
+
+            case 4:
+                next = CELL_CALL_ACTIVE;
+                break;
+
+            case 8:
+                next = CELL_CALL_HELD;
+                break;
+
+            default:
+                next = CELL_CALL_NONE;
+                break;
+        }
+
+        if ((next == CELL_CALL_ACTIVE) || (call == CELL_CALL_NONE))
+        {
+            /* The one being talked to comes before one that waits. */
+            call = next;
+
+            if (next != CELL_CALL_NONE)
+            {
+                cell_text(line, 2U, number, CELL_NUMBER_SIZE);
+            }
+        }
+
+        line = &line[strcspn(line, "\n")];
+        line = &line[strspn(line, "\n")];
+    }
+
+    return call;
+}
+#endif
+
+/*****************************************************************************************************/
+/**
+ * @brief Take note of a connection.
+ *
+ * @param[in] kind     One of CELL_BT_LINK and those below it.
+ * @param[in] address  Whom it is with.
+ */
+static void cell_sim800_bt_linked(uint8_t kind, const char *address)
+{
+    switch (kind)
+    {
+#if (CELL_USE_BT_PHONE != 0)
+        case CELL_BT_PHONE:
+            cell_bt_phone_linked(address);
+            break;
+
+        case CELL_BT_HEADSET:
+            cell_bt_headset_linked(address);
+            break;
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+        case CELL_BT_MUSIC:
+            cell_bt_music_linked(address);
+            break;
+#endif
+
+        default:
+            /* One that came to us has a word to say first. */
+            cell_bt_linked(address, !cell.priv.bt_first);
+            break;
+    }
+}
+
+/*****************************************************************************************************/
+/**
  * @brief Event: a device that has paired, one line of the answer to AT+BTSTATUS?
  *
  * @param[in,out] handle   The commands.
@@ -1092,14 +1423,41 @@ static void cell_sim800_on_pairing(atc_t *handle, const atc_message_t *message)
  */
 static void cell_sim800_on_connecting(atc_t *handle, const atc_message_t *message)
 {
-    /* One at a time. */
-    bool spp = !cell.data.bt && (strstr(message->line, CELL_SIM800_BT_NAME) != NULL);
+    bool take = false;
 
     (void)handle;
 
-    /* A phone takes it for a headset as well, and asks for that too. */
-    cell.priv.bt_asks  = spp ? CELL_SIM800_ASKS_SPP : CELL_SIM800_ASKS_OTHER;
-    cell.priv.bt_first = cell.priv.bt_first || spp;
+    /* One of each at a time. */
+    switch (cell_sim800_bt_kind(message->line))
+    {
+        case CELL_BT_LINK:
+            take               = !cell.data.bt;
+            cell.priv.bt_first = cell.priv.bt_first || take;
+            break;
+
+#if (CELL_USE_BT_PHONE != 0)
+        case CELL_BT_PHONE:
+            take = !cell.data.bt_phone;
+            break;
+
+        case CELL_BT_HEADSET:
+            take = !cell.data.bt_headset;
+            break;
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+        case CELL_BT_MUSIC:
+            /* The sound comes first, and then the buttons. */
+            take = true;
+            break;
+#endif
+
+        default:
+            /* A phone takes the module for a headset as well, and asks for that too. */
+            break;
+    }
+
+    cell.priv.bt_asks = take ? CELL_SIM800_ASKS_IN : CELL_SIM800_ASKS_OTHER;
 }
 
 /*****************************************************************************************************/
@@ -1111,7 +1469,8 @@ static void cell_sim800_on_connecting(atc_t *handle, const atc_message_t *messag
  */
 static void cell_sim800_on_connected(atc_t *handle, const atc_message_t *message)
 {
-    uint8_t id = (uint8_t)cell_int(message->line, 0U);
+    uint8_t id   = (uint8_t)cell_int(message->line, 0U);
+    uint8_t kind = cell_sim800_bt_kind(message->line);
     char    address[CELL_BT_ADDRESS_SIZE];
 
     (void)handle;
@@ -1120,17 +1479,24 @@ static void cell_sim800_on_connected(atc_t *handle, const atc_message_t *message
 
     if (id == 0U)
     {
-        cell_bt_unlinked();
+        /* It does not say what it was, but there is only one that we wait for. */
+        cell.priv.bt_waits = (cell.priv.bt_waits >= CELL_BT_LINK) ? 0U : cell.priv.bt_waits;
     }
-    else if (strstr(message->line, CELL_SIM800_BT_NAME) != NULL)
+#if (CELL_USE_BT_MUSIC != 0)
+    else if (strstr(message->line, CELL_SIM800_BT_BUTTONS) != NULL)
     {
-        /* One that came to us has a word to say first. */
-        cell.priv.bt_link = id;
-        cell_bt_linked(address, !cell.priv.bt_first);
+        /* Now it can be controlled too. The sound has the number that closes both. */
+        cell_bt_done(CELL_BT_MUSIC);
+    }
+#endif
+    else if (kind != 0U)
+    {
+        cell.priv.bt_links[CELL_SIM800_PLACE(kind)] = id;
+        cell_sim800_bt_linked(kind, address);
     }
     else
     {
-        /* Not a serial port. */
+        /* Not wanted. A phone brings it along. */
     }
 }
 
@@ -1145,9 +1511,35 @@ static void cell_sim800_on_disconnected(atc_t *handle, const atc_message_t *mess
 {
     (void)handle;
 
-    if (strstr(message->line, CELL_SIM800_BT_NAME) != NULL)
+    switch (cell_sim800_bt_kind(message->line))
     {
-        cell_bt_unlinked();
+        case CELL_BT_LINK:
+            cell_bt_unlinked();
+            break;
+
+#if (CELL_USE_BT_PHONE != 0)
+        case CELL_BT_PHONE:
+            cell_bt_phone_unlinked();
+            break;
+
+        case CELL_BT_HEADSET:
+            cell_bt_headset_unlinked();
+            break;
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+        case CELL_BT_MUSIC:
+            /* The buttons go together with the sound, or for a moment without it. */
+            if (strstr(message->line, CELL_SIM800_BT_BUTTONS) == NULL)
+            {
+                cell_bt_music_unlinked();
+            }
+            break;
+#endif
+
+        default:
+            /* It was not wanted. */
+            break;
     }
 }
 
@@ -1176,6 +1568,78 @@ static void cell_sim800_on_text(atc_t *handle, const atc_message_t *message)
         {
             cell.priv.bt_len = 0U;
         }
+    }
+}
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Event: the sound of another device begins or ends.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with a 0 for none, a 1 for a call and a 2 for music: +BTACI: 2
+ */
+static void cell_sim800_on_sound(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell.data.bt_playing = (cell_int(message->line, 0U) == 2);
+}
+#endif
+
+#if (CELL_USE_BT_FILE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Event: a file wants to come.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BTOPPPUSHING: "My phone","photo.jpg"
+ */
+static void cell_sim800_on_push(atc_t *handle, const atc_message_t *message)
+{
+    const char *name = strrchr(message->line, ',');
+    bool       take  = (cell.priv.bt_waits != CELL_BT_FILE) && !cell.priv.bt_file_comes &&
+                       !cell.priv.bt_file_here && (name != NULL) && (name[1] == '"');
+
+    (void)handle;
+
+    if (take)
+    {
+        /* One whose name does not fit, or that no command could read, is of no use here. */
+        name = &name[2];
+        take = (size_t)snprintf(cell.priv.bt_file, sizeof(cell.priv.bt_file), "%s%.*s", CELL_BT_FOLDER,
+                                (int)strcspn(name, "\""), name) < sizeof(cell.priv.bt_file);
+        take = take && cell_is_name(cell.priv.bt_file);
+
+        cell.priv.bt_file_comes = take;
+    }
+
+    cell.priv.bt_asks = take ? CELL_SIM800_ASKS_FILE : CELL_SIM800_ASKS_NOT;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a file has come or gone, or did not get through.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with a 1 when it worked: +BTOPPPUSH: 1
+ */
+static void cell_sim800_on_pushed(atc_t *handle, const atc_message_t *message)
+{
+    bool good = (cell_int(message->line, 0U) == 1);
+
+    (void)handle;
+
+    if (cell.priv.bt_file_comes)
+    {
+        cell.priv.bt_file_comes = false;
+        cell.priv.bt_file_here  = good;
+    }
+    else
+    {
+        cell.priv.bt_file_sent = good;
+        cell_bt_done(CELL_BT_FILE);
     }
 }
 #endif

@@ -46,11 +46,10 @@
  * ****************************************************************************************************
 */
 
-static cell_err_t cell_bt_begin(void);
+static bool       cell_bt_any(void);
 static cell_err_t cell_bt_start(void);
 static cell_err_t cell_bt_search(void);
 static cell_err_t cell_bt_take(void *data, uint16_t size, uint16_t *len);
-static void       cell_bt_look(void);
 static bool       cell_bt_is_pin(const char *pin, size_t min, size_t max);
 
 /*
@@ -166,8 +165,9 @@ cell_err_t cell_bt_scan(cell_bt_device_t *devices, uint8_t size, uint8_t *count)
             err    = cell_bt_search();
             *count = cell.priv.bt_count;
 
-            /* Nothing may write there from here on. */
-            cell.priv.bt_size = 0U;
+            /* The list is the user's again. */
+            cell.priv.bt_size  = 0U;
+            cell.priv.bt_count = 0U;
         }
 
         osal_mutex_unlock(&cell.priv.mutex);
@@ -193,36 +193,7 @@ cell_err_t cell_bt_connect(const char *address, const char *pin)
 
     if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
     {
-        err = cell_bt_begin();
-
-        if (err != CELL_ERR_NONE)
-        {
-            /* As it is. */
-        }
-        else if (!cell_bt_is_pin(pin, CELL_BT_KEY_MIN, sizeof(cell.priv.bt_key) - 1U) ||
-                 !cell_bt_address(cell.priv.bt_target, address))
-        {
-            err = CELL_ERR_INVALID;
-        }
-        else if (cell.data.bt)
-        {
-            err = CELL_ERR_BUSY;
-        }
-        else
-        {
-            strcpy(cell.priv.bt_key, (pin != NULL) ? pin : "");
-
-            err = cell_module_bt_connect();
-            err = (err == CELL_ERR_NONE) ? cell_bt_until(CELL_BT_LINK_MS) : err;
-
-            if ((err == CELL_ERR_NONE) && !cell.data.bt)
-            {
-                err = CELL_ERR_REFUSED;
-            }
-
-            cell.priv.bt_key[0] = '\0';
-        }
-
+        err = cell_bt_join(CELL_BT_LINK, &cell.data.bt, address, pin);
         osal_mutex_unlock(&cell.priv.mutex);
     }
 
@@ -241,21 +212,11 @@ cell_err_t cell_bt_disconnect(void)
 
     if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
     {
-        err = cell_bt_begin();
-
-        if ((err == CELL_ERR_NONE) && !cell.data.bt)
-        {
-            err = CELL_ERR_CLOSED;
-        }
+        err = cell_bt_leave(CELL_BT_LINK, &cell.data.bt);
 
         if (err == CELL_ERR_NONE)
         {
-            err = cell_module_bt_disconnect();
-
-            if (err == CELL_ERR_NONE)
-            {
-                cell_bt_unlinked();
-            }
+            cell_bt_unlinked();
         }
 
         osal_mutex_unlock(&cell.priv.mutex);
@@ -375,7 +336,7 @@ cell_err_t cell_bt_forget(void)
 
         if (err == CELL_ERR_NONE)
         {
-            err = cell.data.bt ? CELL_ERR_BUSY : cell_module_bt_forget();
+            err = cell_bt_any() ? CELL_ERR_BUSY : cell_module_bt_forget();
         }
 
         osal_mutex_unlock(&cell.priv.mutex);
@@ -399,6 +360,9 @@ void cell_bt_watch(void)
 #endif
 
     cell_bt_look();
+#if (CELL_USE_BT_PHONE != 0)
+    cell_bt_phone_watch();
+#endif
 }
 
 /*****************************************************************************************************/
@@ -407,7 +371,7 @@ void cell_bt_watch(void)
  */
 void cell_bt_drop(void)
 {
-    cell_bt_unlinked();
+    cell_bt_alone();
 
     cell.priv.bt_ready = false;
     cell.priv.bt_tried = HAL_GetTick() - CELL_RETRY_MS;
@@ -415,48 +379,146 @@ void cell_bt_drop(void)
 
 /*****************************************************************************************************/
 /**
- * @brief Wait until cell.priv.bt_waits is 0. Whoever sets it does so before the command, as the event may
- *        come right behind the answer.
- *
- * @param[in] ms  How long.
- * @return CELL_ERR_NONE, CELL_ERR_TIMEOUT, or CELL_ERR_OFF when the module goes off.
+ * @brief Take note that nobody is connected any more, of any kind.
  */
-cell_err_t cell_bt_until(uint32_t ms)
+void cell_bt_alone(void)
 {
-    uint32_t   start = HAL_GetTick();
-    cell_err_t err;
+    cell_bt_unlinked();
+#if (CELL_USE_BT_PHONE != 0)
+    cell_bt_phone_unlinked();
+    cell_bt_headset_unlinked();
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+    cell_bt_music_unlinked();
+#endif
+#if (CELL_USE_BT_FILE != 0)
+    cell_bt_file_drop();
+#endif
+}
 
-    do
+/*****************************************************************************************************/
+/**
+ * @brief See whether Bluetooth can be used now. First thing with the mutex.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_OFF when it or the module is off, or another CELL_ERR_ value.
+ */
+cell_err_t cell_bt_begin(void)
+{
+    cell_err_t err = cell_begin(true);
+
+    return ((err == CELL_ERR_NONE) && !cell.priv.bt_ready) ? CELL_ERR_OFF : err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Take the device and the PIN that a call was given for it.
+ *
+ * @param[in] address  Its address.
+ * @param[in] pin      Its PIN, NULL for none.
+ * @return CELL_ERR_NONE, or CELL_ERR_INVALID when one of them is none.
+ */
+cell_err_t cell_bt_aim(const char *address, const char *pin)
+{
+    cell_err_t err = CELL_ERR_INVALID;
+
+    if (cell_bt_is_pin(pin, CELL_BT_KEY_MIN, sizeof(cell.priv.bt_key) - 1U) &&
+        cell_bt_address(cell.priv.bt_target, address))
     {
-        cell_rest();
-        cell_bt_look();
-
-        if (cell.priv.down || !cell.data.on)
-        {
-            err = CELL_ERR_OFF;
-        }
-        else
-        {
-            err = (cell.priv.bt_waits == 0U) ? CELL_ERR_NONE : CELL_ERR_TIMEOUT;
-        }
+        strcpy(cell.priv.bt_key, (pin != NULL) ? pin : "");
+        err = CELL_ERR_NONE;
     }
-    while ((err == CELL_ERR_TIMEOUT) && !cell_over(start, ms));
 
     return err;
 }
 
 /*****************************************************************************************************/
 /**
- * @brief Say that something has come, for the call that may wait for it.
+ * @brief Connect to a device, for one of CELL_BT_LINK and those below it.
  *
- * @param[in] what  One of CELL_BT_SCAN and those below it.
+ * @param[in] kind     Which one.
+ * @param[in] there    Whether there is one of that kind.
+ * @param[in] address  The address of the device.
+ * @param[in] pin      Its PIN, NULL for none.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
  */
-void cell_bt_done(uint8_t what)
+cell_err_t cell_bt_join(uint8_t kind, const bool *there, const char *address, const char *pin)
 {
-    /* A phone may connect by itself in the middle of a search. */
-    if (cell.priv.bt_waits == what)
+    cell_err_t err = cell_bt_begin();
+
+    err = (err == CELL_ERR_NONE) ? cell_bt_aim(address, pin) : err;
+
+    if ((err == CELL_ERR_NONE) && *there)
     {
-        cell.priv.bt_waits = 0U;
+        err = CELL_ERR_BUSY;
+    }
+    else if (err == CELL_ERR_NONE)
+    {
+        err = cell_module_bt_connect(kind);
+        err = (err == CELL_ERR_NONE) ? cell_bt_until(CELL_BT_LINK_MS) : err;
+
+        if (*there)
+        {
+            /* Also when something that comes with it, as the buttons for music do, never came. */
+            err = CELL_ERR_NONE;
+        }
+        else
+        {
+            err = (err == CELL_ERR_NONE) ? CELL_ERR_REFUSED : err;
+        }
+    }
+    else
+    {
+        /* As it is. */
+    }
+
+    cell.priv.bt_key[0] = '\0';
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Close a connection of that kind.
+ *
+ * @param[in] kind   Which one.
+ * @param[in] there  Whether there is one.
+ * @return CELL_ERR_NONE, CELL_ERR_CLOSED when there is none, or another CELL_ERR_ value.
+ */
+cell_err_t cell_bt_leave(uint8_t kind, const bool *there)
+{
+    cell_err_t err = cell_bt_begin();
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = *there ? cell_module_bt_disconnect(kind) : CELL_ERR_CLOSED;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Read what came, and answer what the module wants to know. It does not wait for long.
+ */
+void cell_bt_look(void)
+{
+    uint8_t what;
+
+    (void)atc_process(&cell.priv.atc);
+
+    /* Not for a module that has it on from an earlier run of this program. */
+    what              = cell.priv.bt_ready ? cell.priv.bt_asks : 0U;
+    cell.priv.bt_asks = 0U;
+
+    if (what != 0U)
+    {
+        cell_module_bt_answer(what);
+
+        if (*cell_find("+BTPAIR:") != '\0')
+        {
+            /* It was that fast. */
+            cell_bt_done(CELL_BT_PAIR);
+        }
     }
 }
 
@@ -514,89 +576,6 @@ void cell_bt_put(const void *data, size_t len)
     }
 }
 
-/*****************************************************************************************************/
-/**
- * @brief Take note of a device that was found, for the list of the user and for a call that looks for it.
- *
- * @param[in] address  Its address, as cell_bt_address() makes it.
- * @param[in] id       Its number in the module.
- * @param[in] name     Its name, which may have quotes around it.
- * @param[in] len      The length of that.
- */
-void cell_bt_found(const char *address, uint8_t id, const char *name, size_t len)
-{
-    bool             quoted = (len >= 2U) && (name[0] == '"');
-    size_t           count  = quoted ? (len - 2U) : len;
-    uint8_t          i      = 0U;
-    cell_bt_device_t *device;
-
-    if (strcmp(address, cell.priv.bt_target) == 0)
-    {
-        cell.priv.bt_id = id;
-    }
-
-    /* Some are found more than once. */
-    while ((i < cell.priv.bt_count) && (strcmp(address, cell.priv.bt_list[i].address) != 0))
-    {
-        i++;
-    }
-
-    if (i < cell.priv.bt_size)
-    {
-        device = &cell.priv.bt_list[i];
-        strcpy(device->address, address);
-
-        if (count >= sizeof(device->name))
-        {
-            /* Not in the middle of a character. */
-            count = sizeof(device->name) - 1U;
-
-            while ((count > 0U) && (((uint8_t)name[count + (quoted ? 1U : 0U)] & 0xC0U) == 0x80U))
-            {
-                count--;
-            }
-        }
-
-        memcpy(device->name, &name[quoted ? 1U : 0U], count);
-        device->name[count] = '\0';
-        cell.priv.bt_count  = (i == cell.priv.bt_count) ? (uint8_t)(i + 1U) : cell.priv.bt_count;
-    }
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Read an address, with colons or without, into one such as "00:1A:7D:DA:71:11".
- *
- * @param[out] out   CELL_BT_ADDRESS_SIZE bytes, empty when it is none.
- * @param[in]  text  Where it begins, or the quote in front of it.
- * @return true when it is an address.
- */
-bool cell_bt_address(char *out, const char *text)
-{
-    const char *next = &text[(*text == '"') ? 1 : 0];
-    bool       good  = true;
-    size_t     i;
-
-    for (i = 0U; (i < CELL_BT_ADDRESS_SIZE) && good; i += 3U)
-    {
-        good = (strspn(next, CELL_BT_DIGITS) >= 2U);
-
-        if (good)
-        {
-            (void)snprintf(&out[i], CELL_BT_ADDRESS_SIZE - i, "%02X:", cell_hex(next));
-            next = &next[2];
-            next = &next[((*next == ':') && ((i + 3U) < CELL_BT_ADDRESS_SIZE)) ? 1 : 0];
-        }
-    }
-
-    /* More digits make it something else. */
-    good = good && (strchr("\", ", *next) != NULL);
-
-    out[good ? (CELL_BT_ADDRESS_SIZE - 1U) : 0U] = '\0';
-
-    return good;
-}
-
 #if (CELL_MODULE != CELL_MODULE_QUECTEL)
 /*****************************************************************************************************/
 /**
@@ -646,37 +625,6 @@ cell_err_t cell_bt_meet(uint8_t *id)
 
 /*****************************************************************************************************/
 /**
- * @brief Find the address in a line, which stands behind a name that may have anything in it.
- *
- * @param[in]  line     The line.
- * @param[in]  index    Which value the name is.
- * @param[out] address  The address, CELL_BT_ADDRESS_SIZE bytes. Empty when there is none.
- * @return The comma between the two, or the end of the line.
- */
-const char *cell_bt_behind(const char *line, uint32_t index, char *address)
-{
-    const char *next = cell_value(line, index);
-    bool       found = false;
-
-    next       = &next[strcspn(next, ",")];
-    address[0] = '\0';
-
-    while ((*next != '\0') && !found)
-    {
-        found = cell_bt_address(address, &next[1U + strspn(&next[1], " ")]);
-
-        if (!found)
-        {
-            next++;
-            next = &next[strcspn(next, ",")];
-        }
-    }
-
-    return next;
-}
-
-/*****************************************************************************************************/
-/**
  * @brief Event: a device was found.
  *
  * @param[in,out] handle   The commands.
@@ -686,13 +634,15 @@ void cell_on_bt_found(atc_t *handle, const atc_message_t *message)
 {
     const char *name = cell_value(message->line, 2U);
     char       address[CELL_BT_ADDRESS_SIZE];
-    const char *end = cell_bt_behind(message->line, 2U, address);
+    size_t     len    = (size_t)(cell_bt_behind(message->line, 2U, address) - name);
+    bool       quoted = (len >= 2U) && (name[0] == '"');
 
     (void)handle;
 
     if (address[0] != '\0')
     {
-        cell_bt_found(address, (uint8_t)cell_int(message->line, 1U), name, (size_t)(end - name));
+        cell_bt_found(address, (uint16_t)cell_int(message->line, 1U), &name[quoted ? 1U : 0U],
+                      quoted ? (len - 2U) : len);
     }
 }
 
@@ -735,15 +685,22 @@ void cell_on_bt_paired(atc_t *handle, const atc_message_t *message)
 
 /*****************************************************************************************************/
 /**
- * @brief See whether Bluetooth can be used now. First thing with the mutex.
+ * @brief See whether somebody is connected, of any kind.
  *
- * @return CELL_ERR_NONE, CELL_ERR_OFF when it or the module is off, or another CELL_ERR_ value.
+ * @return true for one or more.
  */
-static cell_err_t cell_bt_begin(void)
+static bool cell_bt_any(void)
 {
-    cell_err_t err = cell_begin(true);
+    bool any = cell.data.bt;
 
-    return ((err == CELL_ERR_NONE) && !cell.priv.bt_ready) ? CELL_ERR_OFF : err;
+#if (CELL_USE_BT_PHONE != 0)
+    any = any || cell.data.bt_phone || cell.data.bt_headset;
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+    any = any || cell.data.bt_music;
+#endif
+
+    return any;
 }
 
 /*****************************************************************************************************/
@@ -846,32 +803,6 @@ static cell_err_t cell_bt_take(void *data, uint16_t size, uint16_t *len)
     }
 
     return err;
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Read what came, and answer what the module wants to know: it does not wait for long.
- */
-static void cell_bt_look(void)
-{
-    uint8_t what;
-
-    (void)atc_process(&cell.priv.atc);
-
-    /* Not for a module that has it on from an earlier run of this program. */
-    what              = cell.priv.bt_ready ? cell.priv.bt_asks : 0U;
-    cell.priv.bt_asks = 0U;
-
-    if (what != 0U)
-    {
-        cell_module_bt_answer(what);
-
-        if (*cell_find("+BTPAIR:") != '\0')
-        {
-            /* It was that fast. */
-            cell_bt_done(CELL_BT_PAIR);
-        }
-    }
 }
 
 /*****************************************************************************************************/

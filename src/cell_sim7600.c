@@ -70,6 +70,20 @@
 #define CELL_SIM7600_BT_PIECE   50U
 #endif
 
+/* BLE, in milliseconds: until it is on or off. */
+#define CELL_SIM7600_BLE_MS     15000U
+
+/* What others may do with a characteristic of ours, besides what its properties say. The manual of SIM7600
+   does not explain the number. Its example has 16, and with 1 it holds for reading and for writing in the way
+   Android counts them. */
+#define CELL_SIM7600_BLE_OPEN   17U
+
+/* The answer to a phone that wants a value we cannot give: "unlikely error" of the Bluetooth standard. */
+#define CELL_SIM7600_BLE_NO     14U
+
+/* The rows of the table each service takes room for in A7670, as in its example. */
+#define CELL_SIM7600_BLE_ROOM   30U
+
 /*
  * ****************************************************************************************************
  * Global variables
@@ -102,12 +116,46 @@ static void       cell_sim7600_on_tls_closed(atc_t *handle, const atc_message_t 
 #if (CELL_USE_CALL != 0)
 static void       cell_sim7600_on_key(atc_t *handle, const atc_message_t *message);
 #endif
+#if (CELL_USE_BT != 0) || (CELL_USE_BLE != 0)
+static cell_err_t cell_sim7600_bt_step(cell_err_t before, const char *expect, const char *command,
+                                       const char *name);
+#endif
+#if (CELL_USE_BT != 0) || ((CELL_USE_BLE != 0) && (CELL_MODULE == CELL_MODULE_SIM7600))
+static cell_err_t cell_sim7600_bt_reset(void);
+#endif
+#if ((CELL_USE_BT != 0) || (CELL_USE_BLE != 0)) && (CELL_MODULE == CELL_MODULE_SIM7600)
+static cell_err_t cell_sim7600_bt_up(bool spp, bool gatt);
+#endif
 #if (CELL_USE_BT != 0)
-static cell_err_t cell_sim7600_bt_step(cell_err_t before, const char *expect, const char *command);
 static void       cell_sim7600_on_known(atc_t *handle, const atc_message_t *message);
 static void       cell_sim7600_on_pairing(atc_t *handle, const atc_message_t *message);
 static void       cell_sim7600_on_link(atc_t *handle, const atc_message_t *message);
 static void       cell_sim7600_on_text(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_BLE != 0)
+static cell_err_t cell_sim7600_ble_serve(void);
+#if (CELL_MODULE == CELL_MODULE_A7670)
+static cell_err_t cell_sim7600_ble_list(const char *command);
+static cell_err_t cell_sim7600_ble_hex(const char *command, uint16_t number, const char *more,
+                                       const void *data, uint16_t len);
+static void       cell_sim7600_on_ble_char(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_link(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_read(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_write(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_seen(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_server(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_searched(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_left(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_found(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_descriptor(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_value(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_told(atc_t *handle, const atc_message_t *message);
+#else
+static cell_err_t cell_sim7600_ble_step(cell_err_t before, const char *name, const char *value);
+static void       cell_sim7600_on_ble_link(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_read(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_ble_write(atc_t *handle, const atc_message_t *message);
+#endif
 #endif
 
 /*
@@ -158,6 +206,29 @@ const atc_event_t cell_module_events[] =
     {"+BTSPPRECV: <len>,", cell_sim7600_on_text},
 #else
     {"+BTSPPRECV:", cell_sim7600_on_text},
+#endif
+#endif
+#if (CELL_USE_BLE != 0)
+#if (CELL_MODULE == CELL_MODULE_A7670)
+    {"+BLESSCAD:", cell_sim7600_on_ble_char},
+    {"+BLESCON:", cell_sim7600_on_ble_link},
+    {"+BLESRREQ:", cell_sim7600_on_ble_read},
+    {"+BLESWREQ:", cell_sim7600_on_ble_write},
+    {"+BLESCANRST:", cell_sim7600_on_ble_seen},
+    {"+BLESCANRESPDATA:", cell_sim7600_on_ble_seen},
+    {"+BLECCON:", cell_sim7600_on_ble_server},
+    {"+BLECSRCHSERV:", cell_sim7600_on_ble_searched},
+    {"+BLECDISC:", cell_sim7600_on_ble_left},
+    {"+BLEDISC:", cell_sim7600_on_ble_left},
+    {"+BLECGC:", cell_sim7600_on_ble_found},
+    {"+BLECGD:", cell_sim7600_on_ble_descriptor},
+    {"+BLECRC:", cell_sim7600_on_ble_value},
+    {"+BLECNTY:", cell_sim7600_on_ble_told},
+    {"+BLECIND:", cell_sim7600_on_ble_told},
+#else
+    {"+BTGATTCONN:", cell_sim7600_on_ble_link},
+    {"+BTGATTREADIND:", cell_sim7600_on_ble_read},
+    {"+BTGATTWRIND:", cell_sim7600_on_ble_write},
 #endif
 #endif
     {NULL, NULL},
@@ -587,29 +658,20 @@ cell_err_t cell_module_bt_on(void)
     /* It has no PIN of its own. To go on without one would let in who should not. */
     if (cell.priv.bt_pin[0] == '\0')
     {
-        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER?");
-        err = (err == CELL_ERR_ERROR) ? CELL_ERR_UNSUPPORTED : err;
-    }
-
-    if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+BTPOWER:"), 0U) == 1))
-    {
-        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER=0");
-    }
-
-    /* 3 is a device without a display and without keys: the other end does not ask, and neither does the
-       module. */
 #if (CELL_MODULE == CELL_MODULE_A7670)
-    /* These two count from the next start of Bluetooth on. */
-    err = cell_sim7600_bt_step(err, "OK", "AT+BTHOST=%s");
-    err = cell_sim7600_bt_step(err, "OK", "AT+BTIOCAP=3");
-    err = cell_sim7600_bt_step(err, "OK", "AT+BTPOWER=1");
+        /* 3 is a device without a display and without keys: the other end does not ask, and neither does the
+           module. It and the name count from the next start of Bluetooth on. */
+        err = cell_sim7600_bt_reset();
+        err = cell_sim7600_bt_step(err, "OK", "AT+BTHOST=%s", cell.priv.bt_name);
+        err = cell_sim7600_bt_step(err, "OK", "AT+BTIOCAP=3", "");
+        err = cell_sim7600_bt_step(err, "OK", "AT+BTPOWER=1", "");
+        err = cell_sim7600_bt_step(err, "+BTSPPSRV: 1|+BTSPPSRV: 0", "AT+BTSPPSRV=1", "");
 #else
-    err = cell_sim7600_bt_step(err, "OK", "AT+BTPOWER=1");
-    err = cell_sim7600_bt_step(err, "OK", "AT+BTHOST=\"%s\"");
-    err = cell_sim7600_bt_step(err, "OK", "AT+BTIOCAP=3");
+        err = cell_sim7600_bt_up(true, CELL_BLE_READY);
 #endif
+    }
 
-    return cell_sim7600_bt_step(err, "+BTSPPSRV: 1|+BTSPPSRV: 0", "AT+BTSPPSRV=1");
+    return err;
 }
 
 /*****************************************************************************************************/
@@ -620,7 +682,11 @@ cell_err_t cell_module_bt_on(void)
  */
 cell_err_t cell_module_bt_off(void)
 {
+#if (CELL_MODULE == CELL_MODULE_A7670)
     return cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER=0");
+#else
+    return cell_sim7600_bt_up(false, CELL_BLE_READY);
+#endif
 }
 
 /*****************************************************************************************************/
@@ -640,12 +706,13 @@ cell_err_t cell_module_bt_scan(bool on)
 /**
  * @brief Begin to connect to cell.priv.bt_target.
  *
+ * @param[in] kind  CELL_BT_LINK. It has no other one.
  * @return CELL_ERR_NONE when it is on its way, or the CELL_ERR_ value that says what went wrong.
  */
-cell_err_t cell_module_bt_connect(void)
+cell_err_t cell_module_bt_connect(uint8_t kind)
 {
     uint8_t    id;
-    cell_err_t err = cell_bt_meet(&id);
+    cell_err_t err = (kind == CELL_BT_LINK) ? cell_bt_meet(&id) : CELL_ERR_UNSUPPORTED;
 
     if (err == CELL_ERR_NONE)
     {
@@ -660,10 +727,13 @@ cell_err_t cell_module_bt_connect(void)
 /**
  * @brief Close the connection.
  *
+ * @param[in] kind  CELL_BT_LINK.
  * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
  */
-cell_err_t cell_module_bt_disconnect(void)
+cell_err_t cell_module_bt_disconnect(uint8_t kind)
 {
+    (void)kind;
+
     return cell_send("+BTSPPCONN:", CELL_ANSWER_MS, "AT+BTSPPCONN=0");
 }
 
@@ -762,7 +832,299 @@ uint8_t cell_module_bt_known(void)
         (void)cell_bt_until(CELL_SIM7600_LIST_MS);
     }
 
-    return cell.priv.bt_id;
+    return (uint8_t)cell.priv.bt_id;
+}
+#endif
+
+#if (CELL_USE_BLE != 0) && (CELL_MODULE == CELL_MODULE_A7670)
+/*****************************************************************************************************/
+/**
+ * @brief Turn BLE on with cell.priv.ble_name, and with the services when it is not a client.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a module without it, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_ble_on(void)
+{
+    const char *imei = cell.info.imei;
+    cell_err_t err   = cell_send("OK", CELL_ANSWER_MS, "AT+BLEPOWER?");
+
+    err = (err == CELL_ERR_ERROR) ? CELL_ERR_UNSUPPORTED : err;
+
+    if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+BLEPOWER:"), 0U) == 1))
+    {
+        err = cell_send("OK", CELL_SIM7600_BLE_MS, "AT+BLEPOWER=0");
+    }
+
+    if ((err == CELL_ERR_NONE) && (cell_send("OK", CELL_ANSWER_MS, "AT+BLEADDR?") == CELL_ERR_NONE) &&
+        (strstr(cell.priv.answer, "00:00:00:00:00:00") != NULL) && (strlen(imei) == 15U))
+    {
+        /* Some leave the factory without an address, and need one before they go on. C0 is one of those
+           that everybody may take, and the rest of the number is its own. */
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BLEADDR=\"C0:%.2s:%.2s:%.2s:%.2s:%.2s\"", &imei[5],
+                        &imei[7], &imei[9], &imei[11], &imei[13]);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_SIM7600_BLE_MS, "AT+BLEPOWER=1");
+    }
+
+    err = cell_sim7600_bt_step(err, "OK", "AT+BLEHOST=\"%s\"", cell.priv.ble_name);
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell.priv.ble_client ? cell_send("OK", CELL_ANSWER_MS, "AT+BLECREG") : cell_sim7600_ble_serve();
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn it off.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_off(void)
+{
+    return cell_send("OK", CELL_SIM7600_BLE_MS, "AT+BLEPOWER=0");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to look for devices, or stop.
+ *
+ * @param[in] on  true to begin.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_scan(bool on)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BLESCAN=0,%d", on ? 1 : 0);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to connect to cell.priv.bt_target. It looks for the services by itself then.
+ *
+ * @return CELL_ERR_NONE when it is on its way, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_connect(void)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BLECCON=%u", cell.priv.bt_id);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Find the numbers of all characteristics in the device that is connected. Each is an event.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_find(void)
+{
+    cell_err_t err = cell_sim7600_ble_list("AT+BLECGC?\r\n");
+
+    return (err == CELL_ERR_NONE) ? cell_sim7600_ble_list("AT+BLECGD?\r\n") : err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Ask the other device to tell the values of a characteristic.
+ *
+ * @param[in] one  The characteristic.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_listen(const cell_ble_char_t *one)
+{
+    const uint8_t how[2] = {((one->row->what & CELL_BLE_NOTIFY) != 0U) ? 1U : 2U, 0U};
+    cell_err_t    err    = cell_sim7600_ble_hex("BLECWD=", one->notify, "", how, sizeof(how));
+
+    /* The OK is all it says. */
+    cell_ble_said(true);
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Close the connection.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_disconnect(void)
+{
+    cell_err_t err = CELL_ERR_NONE;
+
+    /* It has no command to give up on one that is not there yet. */
+    if (cell.data.ble)
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+%s=%u", cell.priv.ble_client ? "BLECDISC" : "BLEDISCONN",
+                        cell.priv.ble_link);
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Tell the new value of a characteristic of ours to whoever is connected. The module asks for it when
+ *        somebody wants to read it.
+ *
+ * @param[in] one  The characteristic.
+ * @return CELL_ERR_NONE, CELL_ERR_REFUSED when it did not go out, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_ble_tell(const cell_ble_char_t *one)
+{
+    bool       notify = ((one->row->what & CELL_BLE_NOTIFY) != 0U);
+    cell_err_t err    = CELL_ERR_NONE;
+
+    if (cell.data.ble && (notify || ((one->row->what & CELL_BLE_INDICATE) != 0U)))
+    {
+        err = cell_sim7600_ble_hex(notify ? "BLESNTY=" : "BLESIND=", one->notify, "", one->data, one->len);
+        err = cell_reason(err, notify ? "+BLESNTY:" : "+BLESIND:", 0U);
+        err = (err == CELL_ERR_ERROR) ? CELL_ERR_REFUSED : err;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Write a characteristic of the other device.
+ *
+ * @param[in] one   The characteristic.
+ * @param[in] data  The bytes.
+ * @param[in] len   How many.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_write(const cell_ble_char_t *one, const void *data, uint16_t len)
+{
+    const char *how = ((one->row->what & CELL_BLE_WRITE) != 0U) ? ",1" : ",0";
+    cell_err_t err  = cell_sim7600_ble_hex("BLECWC=", one->handle, how, data, len);
+
+    /* The OK is all it says. */
+    cell_ble_said(true);
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Ask for the value of one. It is an event.
+ *
+ * @param[in] one  The characteristic.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_read(const cell_ble_char_t *one)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BLECRC=%u", one->handle);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer what the module wants to know.
+ *
+ * @param[in] what  One of CELL_BLE_ASKS_VALUE and those below it.
+ */
+void cell_module_ble_answer(uint8_t what)
+{
+    static const uint8_t  nothing[2] = {0U, 0U};
+    const cell_ble_char_t *one       = cell_ble_handled(cell.priv.ble_handle);
+    uint16_t              number     = (what == CELL_BLE_ASKS_VALUE) ? 0U : 1U;
+    uint16_t              from;
+
+    if (what == CELL_BLE_ASKS_AGAIN)
+    {
+        /* It refuses when it never stopped. */
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BLESLSTART=0");
+    }
+    else if (one == NULL)
+    {
+        /* Something around a characteristic, such as whether to tell its value. */
+        (void)cell_sim7600_ble_hex("BLESRSP=", number, "", nothing, sizeof(nothing));
+    }
+    else
+    {
+        from = (cell.priv.ble_offset < one->len) ? cell.priv.ble_offset : one->len;
+        (void)cell_sim7600_ble_hex("BLESRSP=", number, "", &one->data[from], (uint16_t)(one->len - from));
+    }
+}
+#endif
+
+#if (CELL_USE_BLE != 0) && (CELL_MODULE == CELL_MODULE_SIM7600)
+/*****************************************************************************************************/
+/**
+ * @brief Turn BLE on with cell.priv.ble_name and the services.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a client, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_ble_on(void)
+{
+    return cell.priv.ble_client ? CELL_ERR_UNSUPPORTED : cell_sim7600_bt_up(CELL_BT_READY, true);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn it off.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_off(void)
+{
+    return cell_sim7600_bt_up(CELL_BT_READY, false);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Tell the new value of a characteristic of ours to whoever is connected. The module asks for it when
+ *        somebody wants to read it.
+ *
+ * @param[in] one  The characteristic.
+ * @return CELL_ERR_NONE, CELL_ERR_REFUSED when it did not go out, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_ble_tell(const cell_ble_char_t *one)
+{
+    bool       notify = ((one->row->what & CELL_BLE_NOTIFY) != 0U);
+    cell_err_t err    = CELL_ERR_NONE;
+    char       value[32];
+
+    if (cell.data.ble && (notify || ((one->row->what & CELL_BLE_INDICATE) != 0U)))
+    {
+        (void)snprintf(value, sizeof(value), "%u,%.20s", one->handle, (const char *)one->data);
+        err = cell_sim7600_ble_step(err, notify ? "BTGATTNOTIFY" : "BTGATTSENDIND", value);
+        err = (err == CELL_ERR_ERROR) ? CELL_ERR_REFUSED : err;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer what the module wants to know.
+ *
+ * @param[in] what  One of CELL_BLE_ASKS_VALUE and those below it.
+ */
+void cell_module_ble_answer(uint8_t what)
+{
+    const cell_ble_char_t *one = cell_ble_handled(cell.priv.ble_handle);
+
+    if (what == CELL_BLE_ASKS_AGAIN)
+    {
+        /* It shows itself again, as AT+BTGATTACT=1 told it to. */
+    }
+    else if (what == CELL_BLE_ASKS_WRITTEN)
+    {
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTGATTWRCFM=0");
+    }
+    else if ((one != NULL) && (one->len > 0U) && cell_ble_is_text(one->data, one->len))
+    {
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTGATTREADCFM=0,%.*s", (int)one->len,
+                        (const char *)one->data);
+    }
+    else
+    {
+        /* Nothing, or bytes that a phone has written and the module cannot give back. */
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTGATTREADCFM=%u,0", CELL_SIM7600_BLE_NO);
+    }
 }
 #endif
 
@@ -985,17 +1347,19 @@ static void cell_sim7600_on_key(atc_t *handle, const atc_message_t *message)
 }
 #endif
 
-#if (CELL_USE_BT != 0)
+#if (CELL_USE_BT != 0) || (CELL_USE_BLE != 0)
 /*****************************************************************************************************/
 /**
- * @brief Do one step of cell_module_bt_on(), again and again while Bluetooth is not ready for it.
+ * @brief Do one step of turning Bluetooth on, again and again while it is not ready for it.
  *
  * @param[in] before   How the step before it went. Nothing is done after one that failed.
  * @param[in] expect   What ends the command.
  * @param[in] command  The command, with %s where the name goes.
+ * @param[in] name     The name.
  * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
  */
-static cell_err_t cell_sim7600_bt_step(cell_err_t before, const char *expect, const char *command)
+static cell_err_t cell_sim7600_bt_step(cell_err_t before, const char *expect, const char *command,
+                                       const char *name)
 {
     uint32_t   start = HAL_GetTick();
     bool       again = (before == CELL_ERR_NONE);
@@ -1003,7 +1367,7 @@ static cell_err_t cell_sim7600_bt_step(cell_err_t before, const char *expect, co
 
     while (again)
     {
-        err   = cell_send(expect, CELL_ANSWER_MS, command, cell.priv.bt_name);
+        err   = cell_send(expect, CELL_ANSWER_MS, command, name);
         again = (err == CELL_ERR_ERROR) && !cell_over(start, CELL_SIM7600_BT_MS);
 
         if (again)
@@ -1014,7 +1378,84 @@ static cell_err_t cell_sim7600_bt_step(cell_err_t before, const char *expect, co
 
     return err;
 }
+#endif
 
+#if (CELL_USE_BT != 0) || ((CELL_USE_BLE != 0) && (CELL_MODULE == CELL_MODULE_SIM7600))
+/*****************************************************************************************************/
+/**
+ * @brief Turn Bluetooth off if it is on, to begin anew.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a module without it, or another CELL_ERR_ value.
+ */
+static cell_err_t cell_sim7600_bt_reset(void)
+{
+    cell_err_t err = cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER?");
+
+    err = (err == CELL_ERR_ERROR) ? CELL_ERR_UNSUPPORTED : err;
+
+    if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+BTPOWER:"), 0U) == 1))
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER=0");
+    }
+
+    return err;
+}
+#endif
+
+#if ((CELL_USE_BT != 0) || (CELL_USE_BLE != 0)) && (CELL_MODULE == CELL_MODULE_SIM7600)
+/*****************************************************************************************************/
+/**
+ * @brief Turn on what is needed of Bluetooth. Both kinds share one switch here, so one that is on already
+ *        begins anew with the other.
+ *
+ * @param[in] spp   true for the serial port.
+ * @param[in] gatt  true for BLE.
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a module without it, or another CELL_ERR_ value.
+ */
+static cell_err_t cell_sim7600_bt_up(bool spp, bool gatt)
+{
+    const char *name = "";
+    cell_err_t err   = cell_sim7600_bt_reset();
+
+    /* Whoever was connected is gone. The two share the name as well. */
+#if (CELL_USE_BLE != 0)
+    cell_ble_unlinked();
+    cell.priv.ble_asks = 0U;
+    name               = cell.priv.ble_name;
+#endif
+#if (CELL_USE_BT != 0)
+    cell_bt_unlinked();
+    name = spp ? cell.priv.bt_name : name;
+#endif
+
+    if (spp || gatt)
+    {
+        err = cell_sim7600_bt_step(err, "OK", "AT+BTPOWER=1", "");
+        err = cell_sim7600_bt_step(err, "OK", "AT+BTHOST=\"%s\"", name);
+    }
+
+    if (spp)
+    {
+        /* 3 is a device without a display and without keys: the other end does not ask, and neither does
+           the module. */
+        err = cell_sim7600_bt_step(err, "OK", "AT+BTIOCAP=3", "");
+        err = cell_sim7600_bt_step(err, "+BTSPPSRV: 1|+BTSPPSRV: 0", "AT+BTSPPSRV=1", "");
+    }
+
+    /* When it did not work, the other kind is off too, and is tried again by itself. */
+#if (CELL_USE_BLE != 0)
+    err                 = (gatt && (err == CELL_ERR_NONE)) ? cell_sim7600_ble_serve() : err;
+    cell.priv.ble_ready = gatt && (err == CELL_ERR_NONE);
+#endif
+#if (CELL_USE_BT != 0)
+    cell.priv.bt_ready = spp && (err == CELL_ERR_NONE);
+#endif
+
+    return err;
+}
+#endif
+
+#if (CELL_USE_BT != 0)
 /*****************************************************************************************************/
 /**
  * @brief Event: a device that has paired.
@@ -1142,6 +1583,459 @@ static void cell_sim7600_on_text(atc_t *handle, const atc_message_t *message)
     }
 }
 #endif
+#endif
+
+#if (CELL_USE_BLE != 0) && (CELL_MODULE == CELL_MODULE_A7670)
+/*****************************************************************************************************/
+/**
+ * @brief Give the module our services, and let others find it.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_sim7600_ble_serve(void)
+{
+    const cell_ble_row_t *row    = cell.priv.ble_rows;
+    uint32_t             room    = (3U * (uint32_t)cell.priv.ble_count) + 1U;
+    int32_t              service = 0;
+    char                 uuid[CELL_BLE_UUID_SIZE];
+    cell_ble_char_t      *one;
+    uint8_t              may;
+    cell_err_t           err = cell_send("OK", CELL_ANSWER_MS, "AT+BLESREG");
+
+    room = (room > CELL_SIM7600_BLE_ROOM) ? room : CELL_SIM7600_BLE_ROOM;
+
+    for (; (row->uuid != NULL) && (err == CELL_ERR_NONE); row++)
+    {
+        (void)cell_ble_uuid(uuid, row->uuid);
+
+        if (row->what == CELL_BLE_SERVICE)
+        {
+            err     = cell_send("OK", CELL_ANSWER_MS, "AT+BLESSAD=0,\"%s\",%lu,1,4", uuid, (unsigned long)room);
+            service = cell_int(cell_find("+BLESSAD:"), 0U);
+        }
+        else
+        {
+            may = ((row->what & CELL_BLE_READ) != 0U) ? 1U : 0U;
+            may = ((row->what & (CELL_BLE_WRITE | CELL_BLE_WRITE_FAST)) != 0U) ? (may | 2U) : may;
+            err = cell_send("OK", CELL_ANSWER_MS, "AT+BLESSCAD=%ld,\"%s\",4,%u,%u", (long)service, uuid,
+                            row->what, may);
+
+            /* The number for telling its value. */
+            one         = cell_ble_named(uuid);
+            one->notify = (uint16_t)cell_int(cell_find("+BLESSCAD:"), 0U);
+
+            if ((err == CELL_ERR_NONE) && ((row->what & (CELL_BLE_NOTIFY | CELL_BLE_INDICATE)) != 0U))
+            {
+                /* Where the other end says that it wants to be told. */
+                err = cell_send("OK", CELL_ANSWER_MS, "AT+BLESSDAD=%u,\"2902\",4,3", one->notify);
+            }
+        }
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* It shows its name and how strong it is. */
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BLEADV=0,1,1,1,0");
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BLESSSTART=0,0");
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* The numbers others use are only there now. */
+        err = cell_sim7600_ble_list("AT+BLESSCAD?\r\n");
+    }
+
+    return (err == CELL_ERR_NONE) ? cell_send("OK", CELL_ANSWER_MS, "AT+BLESLSTART=0") : err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Ask for a list, of which every line is an event.
+ *
+ * @param[in] command  The command, with its end.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_sim7600_ble_list(const char *command)
+{
+    /* Sent as bytes: the lines of a command are its answer, and no room is enough for all that a device has. */
+    cell_err_t err = cell.priv.gone ? CELL_ERR_OFF : (cell_err_t)atc_write(&cell.priv.atc, command);
+
+    return (err == CELL_ERR_NONE) ? cell_run(NULL, NULL, 0U, "OK", NULL, 0U, CELL_ANSWER_MS) : err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send a command that ends with bytes.
+ *
+ * @param[in] command  The command, up to the number.
+ * @param[in] number   The number.
+ * @param[in] more     What stands behind it, empty for nothing.
+ * @param[in] data     The bytes.
+ * @param[in] len      How many.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_sim7600_ble_hex(const char *command, uint16_t number, const char *more,
+                                       const void *data, uint16_t len)
+{
+    /* Without HEX{} they would be taken for characters, and so would an empty one. */
+    return (len > 0U) ? cell_ble_send(data, len, "}\"", "AT+%s%u%s,\"HEX{", command, number, more)
+                      : cell_ble_send(data, len, "\"", "AT+%s%u%s,\"", command, number, more);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a characteristic of ours in the list of all, with the number others know it by.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLESSCAD: 0,ABCDEF50,2A06,4,38,3,17
+ */
+static void cell_sim7600_on_ble_char(atc_t *handle, const atc_message_t *message)
+{
+    cell_ble_char_t *one = cell_ble_named(cell_value(message->line, 2U));
+
+    (void)handle;
+
+    if (one != NULL)
+    {
+        one->handle = (uint16_t)cell_int(message->line, 6U);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client has connected, or has gone.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLESCON: 1,ABCDEF50,21:e8:5a:c2:8d:47,1
+ */
+static void cell_sim7600_on_ble_link(atc_t *handle, const atc_message_t *message)
+{
+    uint8_t link = (uint8_t)cell_int(message->line, 3U);
+
+    (void)handle;
+
+    if (cell_int(message->line, 0U) == 1)
+    {
+        cell_ble_linked(cell_value(message->line, 2U), link, true);
+    }
+    else if (link == cell.priv.ble_link)
+    {
+        cell_ble_unlinked();
+    }
+    else
+    {
+        /* Another one had taken its place. */
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client wants to read.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLESRREQ: ABCDEF50,1,0,"90:f0:6a:3a:4f:41",17,0,0
+ */
+static void cell_sim7600_on_ble_read(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_ble_asked(CELL_BLE_ASKS_VALUE, (uint16_t)cell_int(message->line, 4U),
+                   (uint16_t)cell_int(message->line, 6U));
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client has written.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with the bytes, whether to answer, and whether it is a piece only:
+ *                         +BLESWREQ: ABCDEF50,1,0,"21:e8:5a:c2:8d:47",17,1234,1,0,0
+ */
+static void cell_sim7600_on_ble_write(atc_t *handle, const atc_message_t *message)
+{
+    uint16_t number = (uint16_t)cell_int(message->line, 4U);
+
+    (void)handle;
+
+    if (cell_int(message->line, 7U) != 0)
+    {
+        /* shortcut: a value in pieces is not put together, and without an answer the other end knows. Such
+           values are longer than one packet, which most phones make long enough before they write. */
+        cell.priv.ble_lost = true;
+    }
+    else
+    {
+        cell_ble_came(cell_ble_handled(number), cell_value(message->line, 5U), true);
+
+        if (cell_int(message->line, 6U) != 0)
+        {
+            cell_ble_asked(CELL_BLE_ASKS_WRITTEN, number, 0U);
+        }
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a device was seen, or has told more of itself.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLESCANRST: 0,3,"1f:50:24:38:96:20",197,"02011A020A08"
+ */
+static void cell_sim7600_on_ble_seen(atc_t *handle, const atc_message_t *message)
+{
+    char address[CELL_BT_ADDRESS_SIZE];
+
+    (void)handle;
+
+    if (cell_bt_address(address, cell_value(message->line, 2U)))
+    {
+        cell_ble_seen(address, (uint16_t)cell_int(message->line, 1U), cell_value(message->line, 4U));
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: we are connected to a device. What it offers is looked for next.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLECCON: 0,"2b:3c:42:10:23:58"
+ */
+static void cell_sim7600_on_ble_server(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_ble_linked(cell_value(message->line, 1U), (uint8_t)cell_int(message->line, 0U), false);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: all that the device offers is known.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLECSRCHSERV: DISCOVER COMPLETION
+ */
+static void cell_sim7600_on_ble_searched(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+    (void)message;
+
+    cell_bt_done(CELL_BLE_LINK);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: the device we were connected to has gone.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLEDISC: 0,"2b:3c:42:10:23:58"
+ */
+static void cell_sim7600_on_ble_left(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+    (void)message;
+
+    cell_ble_unlinked();
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a characteristic of the other device.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, on some firmware with its properties in front of the UUID:
+ *                         +BLECGC: 2,6,0x8901
+ */
+static void cell_sim7600_on_ble_found(atc_t *handle, const atc_message_t *message)
+{
+    const char      *last = cell_value(message->line, 3U);
+    cell_ble_char_t *one  = cell_ble_named((*last != '\0') ? last : cell_value(message->line, 2U));
+
+    (void)handle;
+
+    /* The first one, should another service have the same. */
+    if ((one != NULL) && (one->handle == CELL_BLE_NONE))
+    {
+        one->handle = (uint16_t)cell_int(message->line, 1U);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a descriptor of the other device. 2902 is where one asks to be told.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLECGD: 6,0,0x2902
+ */
+static void cell_sim7600_on_ble_descriptor(atc_t *handle, const atc_message_t *message)
+{
+    cell_ble_char_t *one = cell_ble_handled((uint16_t)cell_int(message->line, 0U));
+
+    (void)handle;
+
+    if ((one != NULL) && (strstr(cell_value(message->line, 2U), "2902") != NULL))
+    {
+        one->notify = (uint16_t)cell_int(message->line, 1U);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: the value we asked for.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLECRC: 6,"313233"
+ */
+static void cell_sim7600_on_ble_value(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_ble_came(cell_ble_handled((uint16_t)cell_int(message->line, 0U)), cell_value(message->line, 1U), false);
+    cell_ble_said(true);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: the other device tells a value.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BLECNTY: 0,6,"02011A"
+ */
+static void cell_sim7600_on_ble_told(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_ble_came(cell_ble_handled((uint16_t)cell_int(message->line, 1U)), cell_value(message->line, 2U), true);
+}
+#endif
+
+#if (CELL_USE_BLE != 0) && (CELL_MODULE == CELL_MODULE_SIM7600)
+/*****************************************************************************************************/
+/**
+ * @brief Give the module our services, and let others find it.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_sim7600_ble_serve(void)
+{
+    const cell_ble_row_t *row = cell.priv.ble_rows;
+    cell_ble_char_t      *one;
+    char                 uuid[CELL_BLE_UUID_SIZE];
+    char                 value[CELL_BLE_UUID_SIZE + 8U];
+    cell_err_t           err = CELL_ERR_NONE;
+
+    err = cell_sim7600_ble_step(err, "BTGATTREG", "1");
+    err = cell_sim7600_ble_step(err, "BTGATTCREDB", "");
+
+    for (; (row->uuid != NULL) && (err == CELL_ERR_NONE); row++)
+    {
+        (void)cell_ble_uuid(uuid, row->uuid);
+
+        if (row->what == CELL_BLE_SERVICE)
+        {
+            err = cell_sim7600_ble_step(err, "BTGATTCRESRV", uuid);
+        }
+        else
+        {
+            (void)snprintf(value, sizeof(value), "%s,%u,%u", uuid, row->what, CELL_SIM7600_BLE_OPEN);
+            err         = cell_sim7600_ble_step(err, "BTGATTCRECHAR", value);
+            one         = cell_ble_named(uuid);
+            one->handle = (uint16_t)cell_int(cell_find("+BTGATTCRECHAR:"), 2U);
+
+            if ((row->what & (CELL_BLE_NOTIFY | CELL_BLE_INDICATE)) != 0U)
+            {
+                /* Where the other end says that it wants to be told. */
+                err = cell_sim7600_ble_step(err, "BTGATTCRECHARDES", "");
+            }
+        }
+    }
+
+    err = cell_sim7600_ble_step(err, "BTGATTSRVADD", "");
+
+    /* 1: also again after somebody has gone. */
+    return (err == CELL_ERR_NONE) ? cell_send("OK", CELL_ANSWER_MS, "AT+BTGATTACT=1") : err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Do one step of it. How it went stands in a line in front of the OK: +BTGATTREG: 1
+ *
+ * @param[in] before  How the step before it went. Nothing is done after one that failed.
+ * @param[in] name    The command.
+ * @param[in] value   What it is given, empty for nothing.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_sim7600_ble_step(cell_err_t before, const char *name, const char *value)
+{
+    cell_err_t err = before;
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+%s%s%s", name, (*value != '\0') ? "=" : "", value);
+    }
+
+    if ((err == CELL_ERR_NONE) && (before == CELL_ERR_NONE) && (cell_int(cell_find(name), 0U) != 1))
+    {
+        err = CELL_ERR_ERROR;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client has connected, or has gone.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BTGATTCONN: 1, 68:68:79:6D:75:26
+ */
+static void cell_sim7600_on_ble_link(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    if (cell_int(message->line, 0U) == 1)
+    {
+        cell_ble_linked(cell_value(message->line, 1U), 0U, true);
+    }
+    else
+    {
+        cell_ble_unlinked();
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client wants to read.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with the most it takes: +BTGATTREADIND: 13,22
+ */
+static void cell_sim7600_on_ble_read(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_ble_asked(CELL_BLE_ASKS_VALUE, (uint16_t)cell_int(message->line, 0U), 0U);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client has written.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BTGATTWRIND: 15,DB12C8
+ */
+static void cell_sim7600_on_ble_write(atc_t *handle, const atc_message_t *message)
+{
+    uint16_t number = (uint16_t)cell_int(message->line, 0U);
+
+    (void)handle;
+
+    cell_ble_came(cell_ble_handled(number), cell_value(message->line, 1U), true);
+    cell_ble_asked(CELL_BLE_ASKS_WRITTEN, number, 0U);
+}
 #endif
 
 #endif /* CELL_MODULE */

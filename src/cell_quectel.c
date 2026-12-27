@@ -43,11 +43,28 @@
 #define CELL_QUECTEL_AMR        3
 #define CELL_QUECTEL_WAV        13
 
-/* Bluetooth: the serial port among all it can do, the time it takes to go on or off, and the most bytes
-   that fit into a command. */
+/* Bluetooth: what it is wanted for among all it can do, the time it takes to go on or off, and the most
+   bytes that fit into a command. */
 #define CELL_QUECTEL_BT_SPP     4
+#define CELL_QUECTEL_BT_PHONE   ((CELL_USE_BT_PHONE != 0) ? 8 : 0)
+#define CELL_QUECTEL_BT_MUSIC   ((CELL_USE_BT_MUSIC != 0) ? 16 : 0)
 #define CELL_QUECTEL_BT_MS      15000U
 #define CELL_QUECTEL_BT_PIECE   200U
+
+/* The volume of music, and how much of it is one step. A phone has 16 of them. */
+#define CELL_QUECTEL_BT_LOUD    127
+#define CELL_QUECTEL_BT_STEP    8
+
+/* BLE: what it is among all that Bluetooth can do, and three UUIDs as this module writes them: where one
+   asks to be told a value, and where the next characteristic or the next service begins. */
+#define CELL_QUECTEL_BLE_SERVER 1
+#define CELL_QUECTEL_BLE_CLIENT 2
+#define CELL_QUECTEL_BLE_NOTIFY 10498
+#define CELL_QUECTEL_BLE_CHAR   10243
+#define CELL_QUECTEL_BLE_NEXT   10240
+
+/* How far behind a value the place to ask for it may be. */
+#define CELL_QUECTEL_BLE_BEHIND 4U
 
 /*
  * ****************************************************************************************************
@@ -68,12 +85,46 @@ static void       cell_quectel_on_packet(atc_t *handle, const atc_message_t *mes
 #if (CELL_USE_CALL != 0)
 static void       cell_quectel_on_key(atc_t *handle, const atc_message_t *message);
 #endif
+#if (CELL_USE_BT != 0) || (CELL_USE_BLE != 0)
+static cell_err_t cell_quectel_bt_up(bool spp, bool gatt);
+static void       cell_quectel_bt_plain(char *out, const char *address);
+#endif
 #if (CELL_USE_BT != 0)
 static void       cell_quectel_on_found(atc_t *handle, const atc_message_t *message);
 static void       cell_quectel_on_scanned(atc_t *handle, const atc_message_t *message);
 static void       cell_quectel_on_linked(atc_t *handle, const atc_message_t *message);
 static void       cell_quectel_on_unlinked(atc_t *handle, const atc_message_t *message);
 static void       cell_quectel_on_text(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_BT_PHONE != 0)
+static cell_err_t cell_quectel_bt_phone(const char *command, int what);
+static void       cell_quectel_bt_call(void);
+static void       cell_quectel_on_phone(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_phone_gone(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_phone_call(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+static cell_err_t cell_quectel_bt_step(int32_t step);
+static void       cell_quectel_on_music(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_sound(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_BLE != 0)
+static cell_err_t cell_quectel_ble_serve(void);
+static void       cell_quectel_ble_place(const cell_ble_row_t *row, uint32_t *service, uint32_t *number);
+static void       cell_quectel_ble_turn(char *out, const char *uuid);
+static void       cell_quectel_ble_uuid(char *out, const char *uuid);
+static void       cell_quectel_on_ble_link(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_unlink(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_state(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_read(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_write(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_seen(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_found(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_descriptor(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_refused(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_done(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_value(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_ble_told(atc_t *handle, const atc_message_t *message);
 #endif
 
 /*
@@ -121,6 +172,37 @@ const atc_event_t cell_module_events[] =
     {"+QBTSPPSCON:", cell_quectel_on_linked},
     {"+QBTSPPSDCON:", cell_quectel_on_unlinked},
     {"+QBTSPPREVDATA:", cell_quectel_on_text},
+#endif
+#if (CELL_USE_BT_PHONE != 0)
+    {"+QBTHFPSCON:", cell_quectel_on_phone},
+    {"+QBTHFPSDCON:", cell_quectel_on_phone_gone},
+    {"+QBTHFPCALL: 0,", cell_quectel_on_phone_call},
+    {"+QBTHFPCALL: 1,", cell_quectel_on_phone_call},
+    {"+QBTHFPCALS:", cell_quectel_on_phone_call},
+    {"+QBTHFPCALH:", cell_quectel_on_phone_call},
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+    {"+QBTA2DPSCON:", cell_quectel_on_music},
+    {"+QBTA2DPSDCON:", cell_quectel_on_music},
+    {"+QBTA2DPAUDIOSTART:", cell_quectel_on_sound},
+    {"+QBTA2DPAUDIOSTOPPED:", cell_quectel_on_sound},
+#endif
+#if (CELL_USE_BLE != 0)
+    {"+QBTGATSCON:", cell_quectel_on_ble_link},
+    {"+QBTGATSDCON:", cell_quectel_on_ble_unlink},
+    {"+QBTLESTATE:", cell_quectel_on_ble_state},
+    {"+QBTGATRDDATAIND:", cell_quectel_on_ble_read},
+    {"+QBTLEVALDATA:", cell_quectel_on_ble_write},
+    {"+QBTSCANDATAIND:", cell_quectel_on_ble_seen},
+    {"+QBTCHARDATA:", cell_quectel_on_ble_found},
+    {"+QBTDESCDATA:", cell_quectel_on_ble_descriptor},
+    {"+QBTATTERR:", cell_quectel_on_ble_refused},
+    {"+QBTGATWRCHAR:", cell_quectel_on_ble_done},
+    {"+QBTGATWRCHARNORSP:", cell_quectel_on_ble_done},
+    {"+QBTGATWRDESC:", cell_quectel_on_ble_done},
+    {"+QBTGATRDCHAR:", cell_quectel_on_ble_value},
+    {"+QBTGATNOD:", cell_quectel_on_ble_told},
+    {"+QBTGATIND:", cell_quectel_on_ble_told},
 #endif
     {NULL, NULL},
 };
@@ -541,38 +623,8 @@ cell_err_t cell_module_stop(bool recording)
  */
 cell_err_t cell_module_bt_on(void)
 {
-    cell_err_t err = CELL_ERR_UNSUPPORTED;
-
     /* It has no PIN of its own. To go on without one would let in who should not. */
-    if (cell.priv.bt_pin[0] == '\0')
-    {
-        /* Only EC200U, EC600U and EG915U know the command, and only those ordered with Bluetooth. */
-        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTPWR?");
-        err = (err == CELL_ERR_ERROR) ? CELL_ERR_UNSUPPORTED : err;
-    }
-
-    if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+QBTPWR:"), 0U) != 0))
-    {
-        err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTPWR=0");
-    }
-
-    if (err == CELL_ERR_NONE)
-    {
-        err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTPWR=%d", CELL_QUECTEL_BT_SPP);
-    }
-
-    if (err == CELL_ERR_NONE)
-    {
-        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTNAME=0,\"%s\"", cell.priv.bt_name);
-    }
-
-    if (err == CELL_ERR_NONE)
-    {
-        /* Others can find it, and connect. */
-        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTSCANMODE=3");
-    }
-
-    return err;
+    return (cell.priv.bt_pin[0] == '\0') ? cell_quectel_bt_up(true, CELL_BLE_READY) : CELL_ERR_UNSUPPORTED;
 }
 
 /*****************************************************************************************************/
@@ -583,7 +635,7 @@ cell_err_t cell_module_bt_on(void)
  */
 cell_err_t cell_module_bt_off(void)
 {
-    return cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTPWR=0");
+    return cell_quectel_bt_up(false, CELL_BLE_READY);
 }
 
 /*****************************************************************************************************/
@@ -602,21 +654,22 @@ cell_err_t cell_module_bt_scan(bool on)
 /**
  * @brief Begin to connect to cell.priv.bt_target. It pairs by itself.
  *
- * @return CELL_ERR_NONE when it is on its way, CELL_ERR_UNSUPPORTED for a PIN, or another CELL_ERR_ value.
+ * @param[in] kind  One of CELL_BT_LINK and those below it.
+ * @return CELL_ERR_NONE when it is on its way, CELL_ERR_UNSUPPORTED for a PIN, and for a kind that only the
+ *         other end can connect or that it does not have, or another CELL_ERR_ value.
  */
-cell_err_t cell_module_bt_connect(void)
+cell_err_t cell_module_bt_connect(uint8_t kind)
 {
-    const char *from = cell.priv.bt_target;
-    cell_err_t err   = CELL_ERR_UNSUPPORTED;
+    char       address[CELL_BT_ADDRESS_SIZE];
+    cell_err_t err = CELL_ERR_UNSUPPORTED;
 
-    if (cell.priv.bt_key[0] == '\0')
+    if ((cell.priv.bt_key[0] == '\0') && ((kind == CELL_BT_LINK) || (kind == CELL_BT_PHONE)))
     {
-        /* Without the colons here. */
-        cell.priv.bt_waits = CELL_BT_LINK;
-        err                = cell_send("OK", CELL_ANSWER_MS,
-                                       "AT+QBTSPPCONN=\"%02x%02x%02x%02x%02x%02x\"", cell_hex(&from[0]),
-                                       cell_hex(&from[3]), cell_hex(&from[6]), cell_hex(&from[9]),
-                                       cell_hex(&from[12]), cell_hex(&from[15]));
+        cell_quectel_bt_plain(address, cell.priv.bt_target);
+        cell.priv.bt_waits = kind;
+
+        err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBT%sCONN=\"%s\"",
+                        (kind == CELL_BT_LINK) ? "SPP" : "HFP", address);
     }
 
     return err;
@@ -624,13 +677,39 @@ cell_err_t cell_module_bt_connect(void)
 
 /*****************************************************************************************************/
 /**
- * @brief Close the connection.
+ * @brief Close the connection of that kind.
  *
+ * @param[in] kind  One of CELL_BT_LINK and those below it.
  * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
  */
-cell_err_t cell_module_bt_disconnect(void)
+cell_err_t cell_module_bt_disconnect(uint8_t kind)
 {
-    return cell_send("OK", CELL_ANSWER_MS, "AT+QBTSPPDISCONN");
+    char       address[CELL_BT_ADDRESS_SIZE];
+    cell_err_t err;
+
+    switch (kind)
+    {
+#if (CELL_USE_BT_PHONE != 0)
+        case CELL_BT_PHONE:
+            cell_quectel_bt_plain(address, cell.data.bt_phone_address);
+            err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTHFPDISCONN=\"%s\"", address);
+            break;
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+        case CELL_BT_MUSIC:
+            cell_quectel_bt_plain(address, cell.data.bt_music_address);
+            err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTA2DPDISCONN=\"%s\"", address);
+            break;
+#endif
+
+        default:
+            (void)address;
+            err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTSPPDISCONN");
+            break;
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
@@ -680,6 +759,294 @@ cell_err_t cell_module_bt_forget(void)
 void cell_module_bt_answer(uint8_t what)
 {
     (void)what;
+}
+#endif
+
+#if (CELL_USE_BT_PHONE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Call a number with the phone.
+ *
+ * @param[in] number  The number, NULL for the last one.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_phone_dial(const char *number)
+{
+    char address[CELL_BT_ADDRESS_SIZE];
+
+    cell_quectel_bt_plain(address, cell.data.bt_phone_address);
+
+    return (number != NULL) ? cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTHFPDIAL=0,\"%s\",\"%s\"", address, number)
+                            : cell_quectel_bt_phone("DIAL", 1);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer the phone's call.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_phone_answer(void)
+{
+    return cell_quectel_bt_phone("CALL", 1);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief End it, or refuse it.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_phone_end(void)
+{
+    return cell_quectel_bt_phone("CALL", (cell.data.bt_call == CELL_CALL_INCOMING) ? 0 : 2);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Say how loud it is here.
+ *
+ * @param[in] volume  0 to 15, and this module has no 0.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_phone_volume(uint8_t volume)
+{
+    return cell_quectel_bt_phone("VOL", (volume > 0U) ? volume : 1);
+}
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Let the phone do something with its music.
+ *
+ * @param[in] what  What.
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a pause, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_bt_music(cell_bt_music_t what)
+{
+    cell_err_t err;
+
+    switch (what)
+    {
+        case CELL_BT_MUSIC_STOP:
+            err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTAVRCPCTRL=0");
+            break;
+
+        case CELL_BT_MUSIC_PLAY:
+            err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTAVRCPCTRL=1");
+            break;
+
+        case CELL_BT_MUSIC_BACK:
+            err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTAVRCPCTRL=2");
+            break;
+
+        case CELL_BT_MUSIC_NEXT:
+            err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTAVRCPCTRL=3");
+            break;
+
+        case CELL_BT_MUSIC_LOUDER:
+            err = cell_quectel_bt_step(CELL_QUECTEL_BT_STEP);
+            break;
+
+        case CELL_BT_MUSIC_QUIETER:
+            err = cell_quectel_bt_step(-CELL_QUECTEL_BT_STEP);
+            break;
+
+        default:
+            err = CELL_ERR_UNSUPPORTED;
+            break;
+    }
+
+    return err;
+}
+#endif
+
+#if (CELL_USE_BLE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Turn BLE on with cell.priv.ble_name, and with the services when it is not a client.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a module without it, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_ble_on(void)
+{
+    return cell_quectel_bt_up(CELL_BT_READY, true);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn it off.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_off(void)
+{
+    return cell_quectel_bt_up(CELL_BT_READY, false);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to look for devices, or stop.
+ *
+ * @param[in] on  true to begin.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_scan(bool on)
+{
+    /* Active, as many devices only say their name when they are asked: every 60 ms for 30 ms. */
+    cell_err_t err = on ? cell_send("OK", CELL_ANSWER_MS, "AT+QBTSCANPARA=1,96,48,0,0") : CELL_ERR_NONE;
+
+    return (err == CELL_ERR_NONE) ? cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATSCAN=%d", on ? 1 : 0) : err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to connect to cell.priv.bt_target.
+ *
+ * @return CELL_ERR_NONE when it is on its way, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_connect(void)
+{
+    char address[CELL_BT_ADDRESS_SIZE];
+
+    /* The search has said which kind of address it is. */
+    cell_quectel_bt_plain(address, cell.priv.bt_target);
+
+    return cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATCONN=1,%u,\"%s\"", cell.priv.bt_id, address);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Find the numbers of all characteristics in the device that is connected. Each is an event.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_find(void)
+{
+    cell_ble_char_t *one;
+    cell_err_t      err;
+    uint8_t         i;
+
+    /* Those of all services, until the other device says that there are no more. */
+    cell_ble_expect();
+    err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATCHAR=%u,1,65535", cell.priv.ble_link);
+    err = (err == CELL_ERR_NONE) ? cell_bt_until(CELL_QUECTEL_BT_MS) : err;
+
+    for (i = 0U; (i < cell.priv.ble_count) && (err == CELL_ERR_NONE); i++)
+    {
+        one = &cell.priv.ble_chars[i];
+
+        if ((one->handle != CELL_BLE_NONE) && ((one->row->what & (CELL_BLE_NOTIFY | CELL_BLE_INDICATE)) != 0U))
+        {
+            cell_ble_expect();
+            cell.priv.ble_handle = one->handle;
+            err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATDESC=%u,%u,%u", cell.priv.ble_link,
+                            one->handle + 1U, one->handle + CELL_QUECTEL_BLE_BEHIND);
+            err = (err == CELL_ERR_NONE) ? cell_bt_until(CELL_QUECTEL_BT_MS) : err;
+        }
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Ask the other device to tell the values of a characteristic.
+ *
+ * @param[in] one  The characteristic.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_listen(const cell_ble_char_t *one)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATWRDESC=%u,%u,2,\"%s\"", cell.priv.ble_link, one->notify,
+                     ((one->row->what & CELL_BLE_NOTIFY) != 0U) ? "0100" : "0200");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Close the connection.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_disconnect(void)
+{
+    /* It has no command to give up on one that is not there yet. */
+    return cell.data.ble ? cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATDISCONN=%u", cell.priv.ble_link)
+                         : CELL_ERR_NONE;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Take the new value of a characteristic of ours, and tell it to whoever is connected.
+ *
+ * @param[in] one  The characteristic.
+ * @return CELL_ERR_NONE, CELL_ERR_REFUSED when it did not go out, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_ble_tell(const cell_ble_char_t *one)
+{
+    bool       notify = ((one->row->what & CELL_BLE_NOTIFY) != 0U);
+    uint32_t   service;
+    uint32_t   number;
+    cell_err_t err;
+
+    /* All of its room, as what a shorter one leaves would stay from the value before. */
+    cell_quectel_ble_place(one->row, &service, &number);
+    err = cell_ble_send(one->data, CELL_BLE_VALUE, "\"", "AT+QBTGATCHSCV=%lu,%lu,%u,\"",
+                        (unsigned long)service, (unsigned long)number, CELL_BLE_VALUE);
+
+    if ((err == CELL_ERR_NONE) && cell.data.ble &&
+        (notify || ((one->row->what & CELL_BLE_INDICATE) != 0U)))
+    {
+        err = cell_ble_send(one->data, one->len, "\"", "AT+%s=0,%u,%u,%u,\"",
+                            notify ? "QBTGATSNOD" : "QBTGATSIND", cell.priv.ble_link, one->handle, one->len);
+        err = (err == CELL_ERR_ERROR) ? CELL_ERR_REFUSED : err;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Write a characteristic of the other device.
+ *
+ * @param[in] one   The characteristic.
+ * @param[in] data  The bytes.
+ * @param[in] len   How many.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_write(const cell_ble_char_t *one, const void *data, uint16_t len)
+{
+    bool sure = ((one->row->what & CELL_BLE_WRITE) != 0U);
+
+    return cell_ble_send(data, len, sure ? "\",0,0" : "\"", "AT+%s=%u,%u,%u,\"",
+                         sure ? "QBTWRCHAR" : "QBTWRCHARNORSP", cell.priv.ble_link, one->handle, len);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Ask for the value of one. It is an event.
+ *
+ * @param[in] one  The characteristic.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_ble_read(const cell_ble_char_t *one)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+QBTRDCHARHAND=%u,%u,0,0", cell.priv.ble_link, one->handle);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer what the module wants to know. It answers those who read or write by itself.
+ *
+ * @param[in] what  CELL_BLE_ASKS_AGAIN.
+ */
+void cell_module_ble_answer(uint8_t what)
+{
+    if (what == CELL_BLE_ASKS_AGAIN)
+    {
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+QBTADV=1");
+    }
 }
 #endif
 
@@ -795,6 +1162,93 @@ static void cell_quectel_on_key(atc_t *handle, const atc_message_t *message)
 }
 #endif
 
+#if (CELL_USE_BT != 0) || (CELL_USE_BLE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Turn on what is needed of Bluetooth. Both kinds share one switch here, so one that is on already
+ *        begins anew with the other.
+ *
+ * @param[in] spp   true for the serial port, and what else is wanted besides it.
+ * @param[in] gatt  true for BLE.
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a module without it, or another CELL_ERR_ value.
+ */
+static cell_err_t cell_quectel_bt_up(bool spp, bool gatt)
+{
+    const char *name = "";
+    int        what  = 0;
+    cell_err_t err;
+
+    /* Only EC200U, EC600U and EG915U know the command, and only those ordered with Bluetooth. */
+    err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTPWR?");
+    err = (err == CELL_ERR_ERROR) ? CELL_ERR_UNSUPPORTED : err;
+
+    if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+QBTPWR:"), 0U) != 0))
+    {
+        err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTPWR=0");
+    }
+
+    /* Whoever was connected is gone. The two share the name as well. */
+#if (CELL_USE_BLE != 0)
+    cell_ble_unlinked();
+    cell.priv.ble_asks = 0U;
+    name               = cell.priv.ble_name;
+    what              += !gatt ? 0 : (cell.priv.ble_client ? CELL_QUECTEL_BLE_CLIENT : CELL_QUECTEL_BLE_SERVER);
+#endif
+#if (CELL_USE_BT != 0)
+    cell_bt_alone();
+    name  = spp ? cell.priv.bt_name : name;
+    what += spp ? (CELL_QUECTEL_BT_SPP + CELL_QUECTEL_BT_PHONE + CELL_QUECTEL_BT_MUSIC) : 0;
+#endif
+
+    if ((err == CELL_ERR_NONE) && (what != 0))
+    {
+        err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTPWR=%d", what);
+    }
+
+    if ((err == CELL_ERR_NONE) && (what != 0))
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTNAME=0,\"%s\"", name);
+    }
+
+    if ((err == CELL_ERR_NONE) && spp)
+    {
+        /* Others can find it, and connect. */
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTSCANMODE=3");
+    }
+
+    /* When it did not work, the other kind is off too, and is tried again by itself. */
+#if (CELL_USE_BLE != 0)
+    if ((err == CELL_ERR_NONE) && gatt && !cell.priv.ble_client)
+    {
+        err = cell_quectel_ble_serve();
+    }
+
+    cell.priv.ble_ready = gatt && (err == CELL_ERR_NONE);
+#else
+    (void)gatt;
+#endif
+#if (CELL_USE_BT != 0)
+    cell.priv.bt_ready = spp && (err == CELL_ERR_NONE);
+#endif
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Write an address as this module wants it: 001a7dda7110
+ *
+ * @param[out] out      CELL_BT_ADDRESS_SIZE bytes.
+ * @param[in]  address  The address, as cell_bt_address() makes it.
+ */
+static void cell_quectel_bt_plain(char *out, const char *address)
+{
+    (void)snprintf(out, CELL_BT_ADDRESS_SIZE, "%02x%02x%02x%02x%02x%02x", cell_hex(&address[0]),
+                   cell_hex(&address[3]), cell_hex(&address[6]), cell_hex(&address[9]), cell_hex(&address[12]),
+                   cell_hex(&address[15]));
+}
+#endif
+
 #if (CELL_USE_BT != 0)
 /*****************************************************************************************************/
 /**
@@ -890,6 +1344,601 @@ static void cell_quectel_on_text(atc_t *handle, const atc_message_t *message)
         cell_bt_put(text, strlen(text));
         cell_bt_put("\n", 1U);
     }
+}
+#endif
+
+#if (CELL_USE_BT_PHONE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Send a command for the phone that is connected.
+ *
+ * @param[in] command  Its last letters.
+ * @param[in] what     The number in it.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_quectel_bt_phone(const char *command, int what)
+{
+    char address[CELL_BT_ADDRESS_SIZE];
+
+    cell_quectel_bt_plain(address, cell.data.bt_phone_address);
+
+    return cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTHFP%s=%d,\"%s\"", command, what, address);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Say how the phone's call goes, from the three things it has said of it.
+ */
+static void cell_quectel_bt_call(void)
+{
+    const uint8_t *says = cell.priv.bt_phone_says;
+    cell_call_t   call;
+
+    if (says[0] != 0U)
+    {
+        /* 2 is one on hold, and nobody to talk to. */
+        call = (says[2] == 2U) ? CELL_CALL_HELD : CELL_CALL_ACTIVE;
+    }
+    else
+    {
+        switch (says[1])
+        {
+            case 1U:
+                call = CELL_CALL_INCOMING;
+                break;
+
+            case 2U:
+                call = CELL_CALL_DIALING;
+                break;
+
+            case 3U:
+                call = CELL_CALL_RINGING;
+                break;
+
+            default:
+                call = CELL_CALL_NONE;
+                break;
+        }
+    }
+
+    if (cell.data.bt_phone)
+    {
+        if ((cell.data.bt_call == CELL_CALL_NONE) && (call != CELL_CALL_NONE))
+        {
+            /* It never says who it is. What is there is from the last one. */
+            cell.data.bt_number[0] = '\0';
+        }
+
+        cell.data.bt_call = call;
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a phone is there, for its calls.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTHFPSCON: "001a7dda7110"
+ */
+static void cell_quectel_on_phone(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    /* It has said how its call goes before this. */
+    cell_bt_phone_linked(cell_value(message->line, 0U));
+    cell_quectel_bt_call();
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: it is gone.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTHFPSDCON: "001a7dda7110"
+ */
+static void cell_quectel_on_phone_gone(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+    (void)message;
+
+    cell_bt_phone_unlinked();
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: something about its call.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTHFPCALL: 1,"001a7dda7110", or CALS for one that begins, or CALH for
+ *                         one on hold.
+ */
+static void cell_quectel_on_phone_call(atc_t *handle, const atc_message_t *message)
+{
+    char    letter = message->line[strcspn(message->line, ":") - 1U];
+    uint8_t which  = (letter == 'S') ? 1U : 2U;
+
+    (void)handle;
+
+    cell.priv.bt_phone_says[(letter == 'L') ? 0U : which] = (uint8_t)cell_int(message->line, 0U);
+    cell_quectel_bt_call();
+}
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Make the music louder or quieter.
+ *
+ * @param[in] step  By how much.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_quectel_bt_step(int32_t step)
+{
+    cell_err_t err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTAVRCPVOL?");
+    int32_t    volume;
+
+    if (err == CELL_ERR_NONE)
+    {
+        volume = cell_int(cell_find("+QBTAVRCPVOL:"), 0U) + step;
+        volume = (volume < 0) ? 0 : volume;
+        volume = (volume > CELL_QUECTEL_BT_LOUD) ? CELL_QUECTEL_BT_LOUD : volume;
+
+        err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTAVRCPVOL=%d", (int)volume);
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a phone is there for its music, or is not any more.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with a 2 for there and a 0 for gone: +QBTA2DPSCON: 2,"001a7dda7110"
+ */
+static void cell_quectel_on_music(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    switch (cell_int(message->line, 0U))
+    {
+        case 0:
+            cell_bt_music_unlinked();
+            break;
+
+        case 2:
+            cell_bt_music_linked(cell_value(message->line, 1U));
+            break;
+
+        default:
+            /* On its way there, or away. */
+            break;
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: its music begins or ends.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with a 2 while it plays: +QBTA2DPAUDIOSTART: 2,"001a7dda7110"
+ */
+static void cell_quectel_on_sound(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell.data.bt_playing = (cell_int(message->line, 0U) == 2);
+}
+#endif
+
+#if (CELL_USE_BLE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Give the module our services, and let others find it.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_quectel_ble_serve(void)
+{
+    const cell_ble_row_t *row   = cell.priv.ble_rows;
+    size_t               length = strlen(cell.priv.ble_name);
+    char                 uuid[CELL_BLE_UUID_SIZE + 8U];
+    const char           *kind;
+    uint32_t             service;
+    uint32_t             number;
+    uint32_t             may;
+    cell_err_t           err;
+
+    /* Every 80 to 100 ms, on all channels, for everybody. */
+    err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATADV=1,128,160,0,0,7,0");
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* It shows that it is BLE only, and its first service. Its name does not fit in here as well, and is
+           for those who ask. */
+        (void)cell_ble_uuid(uuid, row->uuid);
+        kind = (strlen(uuid) == 4U) ? "0303" : "1107";
+        cell_quectel_ble_turn(uuid, row->uuid);
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTADVDATA=%u,\"020106%s%s\"",
+                        (unsigned int)(5U + (strlen(uuid) / 2U)), kind, uuid);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_ble_send(cell.priv.ble_name, (uint16_t)length, "\"", "AT+QBTADVRSPDATA=%u,\"%02X09",
+                            (unsigned int)(length + 2U), (unsigned int)(length + 1U));
+    }
+
+    for (; (row->uuid != NULL) && (err == CELL_ERR_NONE); row++)
+    {
+        cell_quectel_ble_place(row, &service, &number);
+        cell_quectel_ble_uuid(uuid, row->uuid);
+
+        if (row->what == CELL_BLE_SERVICE)
+        {
+            err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATSS=%lu,%s,1", (unsigned long)service, uuid);
+        }
+        else
+        {
+            err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATSC=%lu,%lu,%u,%s", (unsigned long)service,
+                            (unsigned long)number, row->what, uuid);
+
+            if (err == CELL_ERR_NONE)
+            {
+                may = ((row->what & CELL_BLE_READ) != 0U) ? 1U : 0U;
+                may = ((row->what & (CELL_BLE_WRITE | CELL_BLE_WRITE_FAST)) != 0U) ? (may | 2U) : may;
+                err = cell_ble_send(cell_ble_named(row->uuid)->data, CELL_BLE_VALUE, "\"",
+                                    "AT+QBTGATSCV=%lu,%lu,%lu,%s,%u,\"", (unsigned long)service,
+                                    (unsigned long)number, (unsigned long)may, uuid, CELL_BLE_VALUE);
+            }
+
+            if ((err == CELL_ERR_NONE) && ((row->what & (CELL_BLE_NOTIFY | CELL_BLE_INDICATE)) != 0U))
+            {
+                /* Where the other end says that it wants to be told. */
+                err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATSCD=%lu,%lu,3,1,%d,2,\"0000\"",
+                                (unsigned long)service, (unsigned long)number, CELL_QUECTEL_BLE_NOTIFY);
+            }
+        }
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTGATSSC=1,1");
+    }
+
+    return (err == CELL_ERR_NONE) ? cell_send("OK", CELL_ANSWER_MS, "AT+QBTADV=1") : err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Find out which numbers a row of our table has in the module.
+ *
+ * @param[in]  row      The row.
+ * @param[out] service  Its service, counted from 0.
+ * @param[out] number   Which characteristic of that it is, counted from 0. Nothing for a service.
+ */
+static void cell_quectel_ble_place(const cell_ble_row_t *row, uint32_t *service, uint32_t *number)
+{
+    const cell_ble_row_t *next = &cell.priv.ble_rows[1];
+
+    *service = 0U;
+    *number  = 0U;
+
+    /* The first row is always a service. */
+    for (; next <= row; next++)
+    {
+        if (next->what == CELL_BLE_SERVICE)
+        {
+            (*service)++;
+            *number = 0U;
+        }
+        else if (next < row)
+        {
+            (*number)++;
+        }
+        else
+        {
+            /* This one itself does not count. */
+        }
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn a UUID around. What goes over the air begins with its last byte, and this module takes and
+ *        gives the long ones just like that. The note of Quectel does not say so, but its own examples only
+ *        make sense in this order.
+ *
+ * @param[out] out   CELL_BLE_UUID_SIZE bytes: the digits.
+ * @param[in]  uuid  The UUID.
+ */
+static void cell_quectel_ble_turn(char *out, const char *uuid)
+{
+    char   text[CELL_BLE_UUID_SIZE];
+    size_t len;
+    size_t i;
+
+    (void)cell_ble_uuid(text, uuid);
+    len = strlen(text);
+
+    for (i = 0U; i < len; i += 2U)
+    {
+        out[i]      = text[len - i - 2U];
+        out[i + 1U] = text[len - i - 1U];
+    }
+
+    out[len] = '\0';
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Write a UUID as this module wants it: 1,6159 for a short one, and 0,"..." for a long one.
+ *
+ * @param[out] out   CELL_BLE_UUID_SIZE + 8 bytes.
+ * @param[in]  uuid  The UUID.
+ */
+static void cell_quectel_ble_uuid(char *out, const char *uuid)
+{
+    char text[CELL_BLE_UUID_SIZE];
+
+    (void)cell_ble_uuid(text, uuid);
+
+    if (strlen(text) == 4U)
+    {
+        (void)snprintf(out, CELL_BLE_UUID_SIZE + 8U, "1,%u",
+                       ((unsigned int)cell_hex(text) << 8) | cell_hex(&text[2]));
+    }
+    else
+    {
+        cell_quectel_ble_turn(text, uuid);
+        (void)snprintf(out, CELL_BLE_UUID_SIZE + 8U, "0,\"%s\"", text);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a connection is there.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTGATSCON: 0,"3af3f58716f9"
+ */
+static void cell_quectel_on_ble_link(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_ble_linked(cell_value(message->line, 1U), (uint8_t)cell_int(message->line, 0U), true);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a connection is over.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTGATSDCON: 0,"3af3f58716f9"
+ */
+static void cell_quectel_on_ble_unlink(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    if (cell_int(message->line, 0U) == (int32_t)cell.priv.ble_link)
+    {
+        cell_ble_unlinked();
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: the number of a characteristic of ours, which it has from the first connection on.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with which one it is and its number last:
+ *                         +QBTLESTATE: 0,0,"3af3f58716f9",1,18
+ */
+static void cell_quectel_on_ble_state(atc_t *handle, const atc_message_t *message)
+{
+    int32_t which = cell_int(message->line, 0U);
+
+    (void)handle;
+
+    if ((which >= 0) && (which < (int32_t)cell.priv.ble_count) && !cell.priv.ble_client)
+    {
+        cell.priv.ble_chars[which].handle = (uint16_t)cell_int(message->line, 4U);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client has read, and has its answer.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTGATRDDATAIND: 0,18,1,"12"
+ */
+static void cell_quectel_on_ble_read(atc_t *handle, const atc_message_t *message)
+{
+    /* Nothing to do. But a command that runs meanwhile must not take it for its own answer, which has no
+       room for the longest value. */
+    (void)handle;
+    (void)message;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client has written.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTLEVALDATA: 0,"3af3f58716f9",1,"12"
+ */
+static void cell_quectel_on_ble_write(atc_t *handle, const atc_message_t *message)
+{
+    int32_t which = cell_int(message->line, 0U);
+
+    (void)handle;
+
+    if ((which >= 0) && (which < (int32_t)cell.priv.ble_count))
+    {
+        cell_ble_came(&cell.priv.ble_chars[which], cell_value(message->line, 3U), true);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a device was seen.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with its name, which kind of address it has, and at the end all it tells:
+ *                         +QBTSCANDATAIND: 8910,0,"112233da8045",19,0,"020106050938393130"
+ */
+static void cell_quectel_on_ble_seen(atc_t *handle, const atc_message_t *message)
+{
+    char       address[CELL_BT_ADDRESS_SIZE];
+    const char *behind = cell_bt_behind(message->line, 0U, address);
+    const char *last   = strrchr(message->line, ',');
+
+    (void)handle;
+
+    if ((address[0] != '\0') && (last != NULL))
+    {
+        /* The kind is one digit, right in front of the address. */
+        cell_ble_seen(address, (uint16_t)(behind[-1] - '0'), &last[1]);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: characteristics of the other device.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with how many, and of each its UUID, two numbers and what it can:
+ *                         +QBTCHARDATA: 1,10777,17,18,58
+ */
+static void cell_quectel_on_ble_found(atc_t *handle, const atc_message_t *message)
+{
+    int32_t         left  = cell_int(message->line, 0U);
+    uint32_t        index = 1U;
+    char            uuid[CELL_BLE_UUID_SIZE];
+    cell_ble_char_t *one;
+
+    (void)handle;
+
+    for (; left > 0; left--)
+    {
+        if (cell_ble_uuid(uuid, cell_value(message->line, index)) && (strlen(uuid) > 4U))
+        {
+            cell_quectel_ble_turn(uuid, uuid);
+        }
+        else
+        {
+            /* A short one is a number, and not in hexadecimal. */
+            (void)snprintf(uuid, sizeof(uuid), "%04X", (unsigned int)cell_int(message->line, index) & 0xFFFFU);
+        }
+
+        /* The first one, should another service have the same. */
+        one = cell_ble_named(uuid);
+
+        if ((one != NULL) && (one->handle == CELL_BLE_NONE))
+        {
+            one->handle = (uint16_t)cell_int(message->line, index + 2U);
+        }
+
+        index += 4U;
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: what stands behind the value of cell.priv.ble_handle. All of it is in one line.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with how many, and of each its UUID and its number:
+ *                         +QBTDESCDATA: 3,10498,23,10243,24,10498,26
+ */
+static void cell_quectel_on_ble_descriptor(atc_t *handle, const atc_message_t *message)
+{
+    cell_ble_char_t *one  = cell_ble_handled(cell.priv.ble_handle);
+    int32_t         left  = cell_int(message->line, 0U);
+    uint32_t        index = 1U;
+    int32_t         kind;
+
+    (void)handle;
+
+    for (; (one != NULL) && (left > 0); left--)
+    {
+        kind = cell_int(message->line, index);
+
+        if (kind == CELL_QUECTEL_BLE_NOTIFY)
+        {
+            one->notify = (uint16_t)cell_int(message->line, index + 1U);
+        }
+
+        if ((kind == CELL_QUECTEL_BLE_NOTIFY) || (kind == CELL_QUECTEL_BLE_CHAR) ||
+            (kind == CELL_QUECTEL_BLE_NEXT))
+        {
+            /* What comes behind it is of the next characteristic. */
+            left = 0;
+        }
+
+        index += 2U;
+    }
+
+    cell_ble_said(true);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: the other device refuses, or has no more to tell of.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTATTERR: 0x0A
+ */
+static void cell_quectel_on_ble_refused(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+    (void)message;
+
+    cell_ble_said(false);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: something was written to the other device.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with OK or FAILED: +QBTGATWRCHAR: OK
+ */
+static void cell_quectel_on_ble_done(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_ble_said(strncmp(cell_value(message->line, 0U), "OK", 2U) == 0);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: the value we asked for.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTGATRDCHAR: 2,"1234"
+ */
+static void cell_quectel_on_ble_value(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_ble_came(cell_ble_handled(cell.priv.ble_handle), cell_value(message->line, 1U), false);
+    cell_ble_said(true);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: the other device tells a value.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTGATNOD: 18,4,"00110011"
+ */
+static void cell_quectel_on_ble_told(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_ble_came(cell_ble_handled((uint16_t)cell_int(message->line, 0U)), cell_value(message->line, 2U), true);
 }
 #endif
 

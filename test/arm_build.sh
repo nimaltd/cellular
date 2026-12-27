@@ -12,9 +12,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 atc=$(cd "${ATC:-$root/atc}" && pwd)
 osal=$(cd "${OSAL:-$root/osal}" && pwd)
 
-parts=${PARTS-SMS CALL TCP UDP HTTP FTP MQTT FILE AUDIO BT}
+all="SMS CALL TCP UDP HTTP FTP MQTT FILE AUDIO BT BT_PHONE BT_MUSIC BT_FILE BLE"
+parts=${PARTS-$all}
 uses=
-for part in SMS CALL TCP UDP HTTP FTP MQTT FILE AUDIO BT; do
+for part in $all; do
     case " $parts " in
         *" $part "*) uses="$uses -DCELL_USE_$part=1" ;;
         *)           uses="$uses -DCELL_USE_$part=0" ;;

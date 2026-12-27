@@ -56,9 +56,12 @@ void assert_failed(uint8_t *file, uint32_t line)
 void cell_event_cb(cell_event_t event)
 {
     static const char *const names[] = {"?", "ON ", "OFF ", "REGISTERED ", "UNREGISTERED ", "ONLINE ", "OFFLINE ",
-                                        "MQTT_CLOSED ", "PLAYED ", "BT_CONNECTED ", "BT_CLOSED "};
+                                        "MQTT_CLOSED ", "PLAYED ", "BT_CONNECTED ", "BT_CLOSED ",
+                                        "BLE_CONNECTED ", "BLE_CLOSED ", "PHONE_CONNECTED ",
+                                        "PHONE_CLOSED ", "HEADSET_CONNECTED ", "HEADSET_CLOSED ",
+                                        "MUSIC_CONNECTED ", "MUSIC_CLOSED "};
 
-    TEST_ASSERT_TRUE((event >= CELL_EVENT_ON) && (event <= CELL_EVENT_BT_CLOSED));
+    TEST_ASSERT_TRUE((event >= CELL_EVENT_ON) && (event <= CELL_EVENT_MUSIC_CLOSED));
     strcat(events, names[event]);
 
     if (in_event != NULL)
@@ -186,6 +189,18 @@ int main(void)
 #endif
 #if (CELL_USE_BT != 0)
     run_bt();
+#endif
+#if (CELL_USE_BT_PHONE != 0)
+    run_bt_phone();
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+    run_bt_music();
+#endif
+#if (CELL_USE_BT_FILE != 0)
+    run_bt_file();
+#endif
+#if (CELL_USE_BLE != 0)
+    run_ble();
 #endif
 
     return UNITY_END();

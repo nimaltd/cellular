@@ -111,6 +111,45 @@
 #endif
 #endif
 
+/* What else a Bluetooth device can be, besides a serial port. */
+#ifndef CELL_USE_BT_PHONE
+#define CELL_USE_BT_PHONE       0
+#endif
+#ifndef CELL_USE_BT_MUSIC
+#define CELL_USE_BT_MUSIC       0
+#endif
+#ifndef CELL_USE_BT_FILE
+#define CELL_USE_BT_FILE        0
+#endif
+
+#if ((CELL_USE_BT_PHONE != 0) || (CELL_USE_BT_MUSIC != 0) || (CELL_USE_BT_FILE != 0)) && (CELL_USE_BT == 0)
+#error "CELL_USE_BT_PHONE, CELL_USE_BT_MUSIC and CELL_USE_BT_FILE need CELL_USE_BT"
+#endif
+
+#ifndef CELL_USE_BLE
+#define CELL_USE_BLE            0
+#endif
+
+#if (CELL_USE_BLE != 0)
+#ifndef CELL_BLE_COUNT
+#define CELL_BLE_COUNT          8U
+#elif (CELL_BLE_COUNT < 1U) || (CELL_BLE_COUNT > 32U)
+#error "CELL_BLE_COUNT must be 1 to 32"
+#endif
+
+#ifndef CELL_BLE_VALUE
+#define CELL_BLE_VALUE          20U
+#elif (CELL_BLE_VALUE < 20U) || (CELL_BLE_VALUE > 244U)
+#error "CELL_BLE_VALUE must be 20 to 244"
+#endif
+
+#ifndef CELL_BLE_SIZE
+#define CELL_BLE_SIZE           256U
+#elif (CELL_BLE_SIZE < (CELL_BLE_VALUE + 2U)) || (CELL_BLE_SIZE > 32768U)
+#error "CELL_BLE_SIZE must be CELL_BLE_VALUE + 2 to 32768"
+#endif
+#endif
+
 #if (CELL_USE_SMS != 0)
 #ifndef CELL_SMS_SIZE
 #error "CELL_SMS_SIZE is not defined. Add it to cell_config.h"
@@ -130,8 +169,10 @@
 /* Everything that depends on the settings is below them. */
 
 /** The smallest memory cell_init() takes. Half of it holds one line, and that of a message has 380. One
-    of Bluetooth may have about as many. */
-#if (CELL_USE_SMS != 0) || (CELL_USE_BT != 0)
+    of Bluetooth may have about as many, and one of BLE 570. */
+#if (CELL_USE_BLE != 0)
+#define CELL_MEMORY_MIN         1200U
+#elif (CELL_USE_SMS != 0) || (CELL_USE_BT != 0)
 #define CELL_MEMORY_MIN         800U
 #else
 #define CELL_MEMORY_MIN         256U
@@ -159,8 +200,26 @@
 #define CELL_BT_ADDRESS_SIZE    18U
 #define CELL_BT_NAME_SIZE       32U
 
+/** Room for the name of a file that came over Bluetooth, with its folder and its end. */
+#define CELL_BT_FILE_SIZE       64U
+
+#if (CELL_USE_BLE != 0)
+/** What a row of services is: a service, or what one may do with a characteristic. These can be added up,
+    and are those of the Bluetooth standard. */
+#define CELL_BLE_SERVICE        0x01U /**< A service. The rows below it are its characteristics.    */
+#define CELL_BLE_READ           0x02U /**< Its value can be read.                                   */
+#define CELL_BLE_WRITE_FAST     0x04U /**< It can be written, and nobody says that it arrived.      */
+#define CELL_BLE_WRITE          0x08U /**< It can be written, and the other end says so.            */
+#define CELL_BLE_NOTIFY         0x10U /**< A new value goes to the client by itself.                */
+#define CELL_BLE_INDICATE       0x20U /**< The same, and the client says that it arrived.           */
+#endif
+
 /** What the library itself has room for: a command, an answer, and a piece of HTTP or FTP. */
+#if (CELL_USE_BLE != 0) && (CELL_BLE_VALUE > 72U)
+#define CELL_COMMAND_SIZE       ((2U * CELL_BLE_VALUE) + 80U)
+#else
 #define CELL_COMMAND_SIZE       224U
+#endif
 #define CELL_ANSWER_SIZE        ((CELL_USE_SMS != 0) ? 400U : 160U)
 #define CELL_STREAM_SIZE        128U
 
@@ -206,17 +265,25 @@ typedef enum
  */
 typedef enum
 {
-    CELL_EVENT_ON           = 1,  /**< The module is on and set up.                                */
-    CELL_EVENT_OFF          = 2,  /**< It goes off, hangs or has restarted. If it holds the power of
-                                       your device, save now what has to stay.                     */
-    CELL_EVENT_REGISTERED   = 3,  /**< A network has it: calls and messages work.                  */
-    CELL_EVENT_UNREGISTERED = 4,  /**< No network has it any more.                                 */
-    CELL_EVENT_ONLINE       = 5,  /**< It is on the internet.                                      */
-    CELL_EVENT_OFFLINE      = 6,  /**< It is not any more.                                         */
-    CELL_EVENT_MQTT_CLOSED  = 7,  /**< The MQTT server is gone. Connect again when online.         */
-    CELL_EVENT_PLAYED       = 8,  /**< The file of cell_audio_play() has ended.                    */
-    CELL_EVENT_BT_CONNECTED = 9,  /**< A Bluetooth device is connected.                            */
-    CELL_EVENT_BT_CLOSED    = 10, /**< It is not any more.                                         */
+    CELL_EVENT_ON                = 1,  /**< The module is on and set up.                             */
+    CELL_EVENT_OFF               = 2,  /**< It goes off, hangs or has restarted. If it holds the power
+                                            of your device, save now what has to stay.               */
+    CELL_EVENT_REGISTERED        = 3,  /**< A network has it: calls and messages work.               */
+    CELL_EVENT_UNREGISTERED      = 4,  /**< No network has it any more.                              */
+    CELL_EVENT_ONLINE            = 5,  /**< It is on the internet.                                   */
+    CELL_EVENT_OFFLINE           = 6,  /**< It is not any more.                                      */
+    CELL_EVENT_MQTT_CLOSED       = 7,  /**< The MQTT server is gone. Connect again when online.      */
+    CELL_EVENT_PLAYED            = 8,  /**< The file of cell_audio_play() has ended.                 */
+    CELL_EVENT_BT_CONNECTED      = 9,  /**< A Bluetooth device is connected.                         */
+    CELL_EVENT_BT_CLOSED         = 10, /**< It is not any more.                                      */
+    CELL_EVENT_BLE_CONNECTED     = 11, /**< A device is connected over BLE.                          */
+    CELL_EVENT_BLE_CLOSED        = 12, /**< It is not any more.                                      */
+    CELL_EVENT_PHONE_CONNECTED   = 13, /**< A phone is connected over Bluetooth, for its calls.      */
+    CELL_EVENT_PHONE_CLOSED      = 14, /**< It is not any more.                                      */
+    CELL_EVENT_HEADSET_CONNECTED = 15, /**< A Bluetooth headset has the sound of the module's calls. */
+    CELL_EVENT_HEADSET_CLOSED    = 16, /**< It has it no more.                                       */
+    CELL_EVENT_MUSIC_CONNECTED   = 17, /**< A phone is connected over Bluetooth, for its music.      */
+    CELL_EVENT_MUSIC_CLOSED      = 18, /**< It is not any more.                                      */
 
 } cell_event_t;
 
@@ -251,7 +318,7 @@ typedef struct
 } cell_sms_t;
 #endif
 
-#if (CELL_USE_CALL != 0)
+#if (CELL_USE_CALL != 0) || (CELL_USE_BT_PHONE != 0)
 /*****************************************************************************************************/
 /**
  * @brief How a call goes.
@@ -320,10 +387,10 @@ typedef struct
 } cell_mqtt_message_t;
 #endif
 
-#if (CELL_USE_BT != 0)
+#if (CELL_USE_BT != 0) || (CELL_USE_BLE != 0)
 /*****************************************************************************************************/
 /**
- * @brief A Bluetooth device that cell_bt_scan() has found.
+ * @brief A Bluetooth device that cell_bt_scan() or cell_ble_scan() has found.
  */
 typedef struct
 {
@@ -331,6 +398,66 @@ typedef struct
     char name[CELL_BT_NAME_SIZE];       /**< Its name, in UTF-8. Cut when long, empty for unknown. */
 
 } cell_bt_device_t;
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+/*****************************************************************************************************/
+/**
+ * @brief What cell_bt_music_control() can ask of a phone.
+ */
+typedef enum
+{
+    CELL_BT_MUSIC_STOP    = 0, /**< Stop.                                     */
+    CELL_BT_MUSIC_PLAY    = 1, /**< Play, or go on.                           */
+    CELL_BT_MUSIC_PAUSE   = 2, /**< Pause.                                    */
+    CELL_BT_MUSIC_NEXT    = 3, /**< The next song.                            */
+    CELL_BT_MUSIC_BACK    = 4, /**< The last one, or this one from the start. */
+    CELL_BT_MUSIC_LOUDER  = 5, /**< One step louder.                          */
+    CELL_BT_MUSIC_QUIETER = 6, /**< One step quieter.                         */
+
+} cell_bt_music_t;
+#endif
+
+#if (CELL_USE_BLE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief A row of your table of services: a service, or a characteristic of the one above it.
+ */
+typedef struct
+{
+    const char *uuid; /**< "180F", or "6E400001-B5A3-F393-E0A9-E50E24DCCA9E". NULL ends the table. */
+    uint8_t    what;  /**< CELL_BLE_SERVICE, or CELL_BLE_READ and those below it, added up.        */
+
+} cell_ble_row_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief A value that came over BLE by itself.
+ */
+typedef struct
+{
+    const char    *uuid; /**< The characteristic, as your table has it.                            */
+    const uint8_t *data; /**< The bytes, with a '\0' behind them that is not counted.              */
+    uint16_t      len;   /**< How many.                                                            */
+    bool          lost;  /**< Something before it did not fit into CELL_BLE_SIZE, or it is cut to
+                              CELL_BLE_VALUE.                                                      */
+
+} cell_ble_message_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief The library's: a characteristic.
+ */
+typedef struct
+{
+    const cell_ble_row_t *row;                 /**< Its row in the table.                             */
+    uint16_t             handle;               /**< Its number in the module.                         */
+    uint16_t             notify;               /**< The number that has to do with telling its value. */
+    bool                 cut;                  /**< The value was longer than its room.               */
+    uint8_t              len;                  /**< How long the value is.                            */
+    uint8_t              data[CELL_BLE_VALUE]; /**< The value, with zeros behind it.                  */
+
+} cell_ble_char_t;
 #endif
 
 /*****************************************************************************************************/
@@ -357,6 +484,23 @@ typedef struct
 #if (CELL_USE_BT != 0)
     bool        bt;                       /**< A Bluetooth device is connected.                    */
     char        bt_address[CELL_BT_ADDRESS_SIZE]; /**< Which one.                                  */
+#endif
+#if (CELL_USE_BT_PHONE != 0)
+    bool        bt_phone;                 /**< A phone is connected, for its calls.                */
+    char        bt_phone_address[CELL_BT_ADDRESS_SIZE]; /**< Which one.                            */
+    cell_call_t bt_call;                  /**< How its call goes.                                  */
+    char        bt_number[CELL_NUMBER_SIZE]; /**< Whom that is with, empty when nobody says.       */
+    bool        bt_headset;               /**< A headset is connected, for the module's calls.     */
+    char        bt_headset_address[CELL_BT_ADDRESS_SIZE]; /**< Which one.                          */
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+    bool        bt_music;                 /**< A phone is connected, for its music.                */
+    char        bt_music_address[CELL_BT_ADDRESS_SIZE]; /**< Which one.                            */
+    bool        bt_playing;               /**< Its music plays.                                    */
+#endif
+#if (CELL_USE_BLE != 0)
+    bool        ble;                      /**< A device is connected over BLE.                     */
+    char        ble_address[CELL_BT_ADDRESS_SIZE]; /**< Which one.                                 */
 #endif
 
 } cell_data_t;
@@ -563,28 +707,73 @@ typedef struct
     bool               played;                     /**< It has ended, and nobody was told.         */
 #endif
 
+#if (CELL_USE_BT != 0) || (CELL_USE_BLE != 0)
+    uint8_t            bt_waits;                   /**< What a call waits for, 0 once it is there. */
+    char               bt_target[CELL_BT_ADDRESS_SIZE]; /**< The device that is looked for.        */
+    uint16_t           bt_id;                      /**< Its number in the module.                  */
+    cell_bt_device_t   *bt_list;                   /**< Where the devices go that are found.       */
+    uint8_t            bt_size;                    /**< The room there.                            */
+    uint8_t            bt_count;                   /**< How many are in it.                        */
+#endif
+
 #if (CELL_USE_BT != 0)
     bool               bt_wanted;                  /**< The user wants Bluetooth.                  */
     bool               bt_ready;                   /**< And the module has it on.                  */
     uint32_t           bt_tried;                   /**< HAL_GetTick() when that was tried last.    */
     char               bt_name[19];                /**< The name others see.                       */
     char               bt_pin[5];                  /**< The PIN they need, or empty.               */
-    char               bt_target[CELL_BT_ADDRESS_SIZE]; /**< The device that is looked for.        */
-    char               bt_key[17];                 /**< Its PIN, or empty.                         */
-    uint8_t            bt_id;                      /**< Its number in the module, 0 for none.      */
-    uint8_t            bt_link;                    /**< That of the connection.                    */
+    char               bt_key[17];                 /**< That of the device to connect to, or empty. */
+    uint8_t            bt_links[4];                /**< Those of the connections, of each kind.    */
     uint8_t            bt_known;                   /**< How many devices have paired.              */
-    uint8_t            bt_waits;                   /**< What a call waits for, 0 once it is there. */
     uint8_t            bt_asks;                    /**< What the module wants to know, or 0.       */
     bool               bt_first;                   /**< The first bytes have yet to come.          */
-    cell_bt_device_t   *bt_list;                   /**< Where the devices go that are found.       */
-    uint8_t            bt_size;                    /**< The room there.                            */
-    uint8_t            bt_count;                   /**< How many are in it.                        */
     uint8_t            bt_data[CELL_BT_SIZE];      /**< Bytes that came, round and round.          */
     uint16_t           bt_out;                     /**< The next one to read.                      */
     uint16_t           bt_len;                     /**< How many there are.                        */
     bool               bt_lost;                    /**< Some did not fit.                          */
     bool               told_bt;                    /**< What cell_event_cb() was told last.        */
+#endif
+
+#if (CELL_USE_BT_PHONE != 0)
+    bool               bt_phone_new;               /**< It was not asked for anything yet.         */
+    bool               bt_headset_new;             /**< It has to get the sound of calls.          */
+    bool               bt_phone_look;              /**< It has a call, or had one just now.        */
+    uint32_t           bt_phone_asked;             /**< HAL_GetTick() when that was looked at.     */
+    uint8_t            bt_phone_says[3];           /**< A call, one that begins, one on hold.      */
+    cell_call_t        told_bt_call;               /**< What cell_bt_phone_cb() was told last.     */
+    bool               told_bt_phone;              /**< And cell_event_cb() of the phone.          */
+    bool               told_bt_headset;            /**< And of the headset.                        */
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+    bool               told_bt_music;              /**< What cell_event_cb() was told last.        */
+#endif
+
+#if (CELL_USE_BT_FILE != 0)
+    char               bt_file[CELL_BT_FILE_SIZE]; /**< The file that comes, or has come.          */
+    bool               bt_file_comes;              /**< It is on its way.                          */
+    bool               bt_file_here;               /**< It is here, and nobody was told.           */
+    bool               bt_file_sent;               /**< The one that went out has arrived.         */
+#endif
+
+#if (CELL_USE_BLE != 0)
+    bool                 ble_wanted;               /**< The user wants BLE.                        */
+    bool                 ble_ready;                /**< And the module has it on.                  */
+    uint32_t             ble_tried;                /**< HAL_GetTick() when that was tried last.    */
+    char                 ble_name[19];             /**< The name others see.                       */
+    bool                 ble_client;               /**< It uses the services of others.            */
+    const cell_ble_row_t *ble_rows;                /**< The user's table, NULL for none yet.       */
+    cell_ble_char_t      ble_chars[CELL_BLE_COUNT]; /**< The characteristics in it.                */
+    uint8_t              ble_count;                /**< How many.                                  */
+    uint8_t              ble_link;                 /**< The module's number of the connection.     */
+    bool                 ble_refused;              /**< The other device has said no.              */
+    uint8_t              ble_asks;                 /**< What the module wants to know, or 0.       */
+    uint16_t             ble_handle;               /**< And about which characteristic.            */
+    uint16_t             ble_offset;               /**< From which byte on.                        */
+    uint8_t              ble_data[CELL_BLE_SIZE];  /**< Values that came: which, how long, bytes.  */
+    uint16_t             ble_len;                  /**< Bytes in there.                            */
+    bool                 ble_lost;                 /**< One did not fit, or not all of it.         */
+    bool                 told_ble;                 /**< What cell_event_cb() was told last.        */
 #endif
 
 } cell_priv_t;
@@ -1064,6 +1253,152 @@ cell_err_t cell_bt_receive(void *data, uint16_t size, uint16_t *len, uint32_t ti
  * @brief Forget every device that has paired.
  */
 cell_err_t cell_bt_forget(void);
+#endif
+
+#if (CELL_USE_BT_PHONE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Connect to a phone, to be its hands-free set.
+ */
+cell_err_t cell_bt_phone_connect(const char *address, const char *pin);
+
+/*****************************************************************************************************/
+/**
+ * @brief Close that connection.
+ */
+cell_err_t cell_bt_phone_disconnect(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Call a number with the phone, or once more the one it called last.
+ */
+cell_err_t cell_bt_phone_dial(const char *number);
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer the call that comes in on the phone.
+ */
+cell_err_t cell_bt_phone_answer(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief End the phone's call, or refuse the one that comes in.
+ */
+cell_err_t cell_bt_phone_end(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send the tones of keys during the phone's call.
+ */
+cell_err_t cell_bt_phone_keys(const char *keys);
+
+/*****************************************************************************************************/
+/**
+ * @brief Say how loud the phone's calls are here.
+ */
+cell_err_t cell_bt_phone_volume(uint8_t percent);
+
+/*****************************************************************************************************/
+/**
+ * @brief The phone's call goes another way. Does nothing until you write your own.
+ */
+void cell_bt_phone_cb(cell_call_t call, const char *number);
+
+/*****************************************************************************************************/
+/**
+ * @brief Connect to a headset, which gets the sound of the module's own calls.
+ */
+cell_err_t cell_bt_headset_connect(const char *address, const char *pin);
+
+/*****************************************************************************************************/
+/**
+ * @brief Close that connection. The sound comes back to the module.
+ */
+cell_err_t cell_bt_headset_disconnect(void);
+#endif
+
+#if (CELL_USE_BT_MUSIC != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Connect to a phone, to be its speaker.
+ */
+cell_err_t cell_bt_music_connect(const char *address, const char *pin);
+
+/*****************************************************************************************************/
+/**
+ * @brief Close that connection.
+ */
+cell_err_t cell_bt_music_disconnect(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Let the phone play, stop or go on to another song.
+ */
+cell_err_t cell_bt_music_control(cell_bt_music_t what);
+#endif
+
+#if (CELL_USE_BT_FILE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Send a file of the module's memory to a device.
+ */
+cell_err_t cell_bt_file_send(const char *address, const char *pin, const char *name);
+
+/*****************************************************************************************************/
+/**
+ * @brief A file came. Does nothing until you write your own.
+ */
+void cell_bt_file_cb(const char *name);
+#endif
+
+#if (CELL_USE_BLE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Turn BLE on, to offer services to others or to use theirs.
+ */
+cell_err_t cell_ble_on(const char *name, const cell_ble_row_t *services);
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn BLE off.
+ */
+cell_err_t cell_ble_off(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Look for devices nearby, which takes 10 seconds.
+ */
+cell_err_t cell_ble_scan(cell_bt_device_t *devices, uint8_t size, uint8_t *count);
+
+/*****************************************************************************************************/
+/**
+ * @brief Connect to a device, to use its services.
+ */
+cell_err_t cell_ble_connect(const char *address, const cell_ble_row_t *services);
+
+/*****************************************************************************************************/
+/**
+ * @brief Close the connection.
+ */
+cell_err_t cell_ble_disconnect(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Give a characteristic a value: one of yours, or one of the device you are connected to.
+ */
+cell_err_t cell_ble_write(const char *uuid, const void *data, uint16_t len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the value of a characteristic: one of yours, or one of the device you are connected to.
+ */
+cell_err_t cell_ble_read(const char *uuid, void *data, uint16_t size, uint16_t *len);
+
+/*****************************************************************************************************/
+/**
+ * @brief A value came over BLE. Does nothing until you write your own.
+ */
+void cell_ble_cb(const cell_ble_message_t *message);
 #endif
 
 #ifdef __cplusplus

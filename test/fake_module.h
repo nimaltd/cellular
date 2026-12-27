@@ -48,7 +48,16 @@
 #define FAKE_PACKETS            8U
 #define FAKE_ADDRESS            "203.0.113.7"   /* Where every name leads to.         */
 #define FAKE_NEAR               4U      /* Bluetooth devices around it.              */
+#define FAKE_BLE                32U     /* The most characteristics of a device.     */
 #define FAKE_WORD               "SIMCOMSPPFORAPP"   /* What SIM800 has to hear first. */
+
+/* What a Bluetooth device can be besides a serial port. */
+#define FAKE_PHONE              0U      /* Its calls are heard here.                 */
+#define FAKE_HEADSET            1U      /* Our calls are heard there.                */
+#define FAKE_MUSIC              2U      /* Its music is heard here.                  */
+#define FAKE_BUTTONS            3U      /* And can be controlled.                    */
+#define FAKE_KINDS              4U
+#define FAKE_NO_CALL            9U
 
 /* Which module it is, for tests of what only some of them do. */
 #define IS_SIM800               (CELL_MODULE == CELL_MODULE_SIM800)
@@ -114,6 +123,21 @@ typedef struct
 
 } fake_near_t;
 
+/* A characteristic, of ours or of a device nearby. */
+typedef struct
+{
+    char     uuid[36];      /* 4 or 32 digits in capitals.                */
+    uint32_t service;       /* Which one it is in, from 0.                */
+    uint32_t what;          /* What it can, as in cell_ble_row_t.         */
+    uint32_t may;           /* 1 to read, 2 to write, or both.            */
+    uint32_t handle;        /* Its number for others, 0 for none yet.     */
+    uint32_t asked;         /* That of its descriptor, 0 without one.     */
+    uint32_t wants;         /* What was written there: 1 notify, 2 indicate. */
+    uint8_t  value[300];
+    uint32_t len;
+
+} fake_ble_t;
+
 /* All of it. What stands under "set" is for a test to change. */
 typedef struct
 {
@@ -147,6 +171,14 @@ typedef struct
     fake_near_t near[FAKE_NEAR];
     uint32_t    near_count;
 
+    bool        ble_none;         /* It has no BLE.                                            */
+    bool        ble_refuses;      /* The other end does not take or give a value.              */
+    bool        ble_quiet;        /* It never says that it knows all of the other end.         */
+    uint32_t    ble_mtu;          /* The most bytes in one packet, and three more.             */
+    const char  *ble_address;     /* A7670's own, or NULL for none.                            */
+    fake_ble_t  ble_there[FAKE_BLE]; /* What every device nearby has.                          */
+    uint32_t    ble_there_count;
+
     /* What it was set to. */
     bool        bt_on;
     bool        bt_visible;
@@ -157,6 +189,41 @@ typedef struct
     uint32_t    bt_linked;        /* Who is connected, FAKE_NEAR for nobody.                   */
     uint8_t     bt_got[4000];     /* What came to that one.                                    */
     uint32_t    bt_got_len;
+
+    uint32_t    bt_can;           /* What Quectel was turned on for last: AT+QBTPWR=<this>.    */
+    uint32_t    bt_with[FAKE_KINDS]; /* Who is connected as what, FAKE_NEAR for nobody.        */
+    uint32_t    bt_lists;         /* SIM800 knows 1 AT+BTCLCC, 2 AT+BTCLCCS, or both.          */
+    bool        bt_quiet;         /* And says nothing by itself.                               */
+    uint32_t    bt_call;          /* The phone's, as AT+CLCC counts, or FAKE_NO_CALL.          */
+    char        bt_number[32];
+    bool        bt_second;        /* And one more on hold, on a SIM800C.                       */
+    char        bt_keys[32];      /* What it was told during a call.                           */
+    uint32_t    bt_volume;
+    uint32_t    bt_sound;         /* Where the module's own calls are heard, 5 for a headset.  */
+    bool        bt_no_buttons;    /* The music of a phone cannot be controlled.                */
+    char        bt_does[32];      /* What it was told to do with it, a digit each.             */
+    uint32_t    bt_loud;          /* 0 to 127.                                                 */
+    char        bt_pushed[64];    /* The file that went out last.                              */
+    bool        bt_breaks;        /* One that comes in does not get through.                   */
+
+    bool        ble_on;
+    bool        ble_client;       /* It uses the services of others.                           */
+    bool        ble_visible;      /* Others find it, and can connect.                          */
+    bool        ble_scans;
+    char        ble_name[64];     /* What others see.                                          */
+    char        ble_shows[80];    /* And what it shows besides, in hexadecimal.                */
+    char        ble_services[FAKE_BLE][36];
+    uint32_t    ble_service_count;
+    fake_ble_t  ble_ours[FAKE_BLE];
+    uint32_t    ble_ours_count;
+    uint32_t    ble_linked;       /* Who is connected, FAKE_NEAR for nobody.                   */
+    uint8_t     ble_got[600];     /* What that one has read, or was told.                      */
+    uint32_t    ble_got_len;
+    uint32_t    ble_reads;        /* How many answers it got when it read,                     */
+    uint32_t    ble_writes;       /* when it wrote,                                            */
+    uint32_t    ble_nos;          /* and how often that was a no.                              */
+    uint32_t    ble_tells;        /* How often it was told something.                          */
+
     bool        echo;
     uint32_t    creg_mode;
     uint32_t    cereg_mode;
@@ -286,6 +353,34 @@ void fake_bt_connect(uint32_t near, const char *pin);
 /* The one that is connected sends something, or goes. */
 void fake_bt_send(const void *data, size_t len);
 void fake_bt_close(void);
+
+/* A device connects as a phone, a headset or for its music, or goes. */
+void fake_bt_join(uint32_t near, uint32_t what);
+void fake_bt_leave(uint32_t what);
+
+/* The phone's call goes another way, and its music begins or ends. */
+void fake_bt_call(uint32_t state, const char *number);
+void fake_bt_play(bool on);
+
+/* The phone sends a file. */
+void fake_bt_push(uint32_t near, const char *name, const char *text);
+
+/* Every device nearby has this characteristic from now on. */
+fake_ble_t* fake_ble_offer(const char *uuid, uint32_t service, uint32_t what, const char *value);
+
+/* A device connects over BLE to use what the module offers, or goes. */
+void fake_ble_connect(uint32_t near);
+void fake_ble_close(void);
+
+/* It asks to be told a value, 1 by notifications and 2 by indications. */
+void fake_ble_listen(const char *uuid, uint32_t how);
+
+/* It reads one into fake.ble_got, or writes one, for sure or without an answer. */
+void fake_ble_read(const char *uuid);
+void fake_ble_write(const char *uuid, const void *data, size_t len, bool sure);
+
+/* The device the module is connected to tells a new value. */
+void fake_ble_tell(const char *uuid, const void *data, size_t len);
 
 /* No mutex is held, nothing was lost, and every command was a real one. For the end of a test. */
 void fake_end(void);

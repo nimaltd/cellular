@@ -21,6 +21,7 @@
 
 #include "fake_module.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -123,12 +124,36 @@ static uint64_t pin_at;            /* When the card has thought about it.  */
 static uint64_t bt_ready_at;       /* When it takes commands.              */
 static uint32_t bt_asking;         /* Whom it has asked about, to pair.    */
 static uint32_t bt_calling;        /* And who wants to connect.            */
+static uint32_t bt_calling_as;     /* FAKE_KINDS for a serial port.        */
+static bool     bt_tells;          /* How the phone's call goes.           */
+static bool     bt_tells_sound;
+#if IS_QUECTEL
+static uint32_t bt_said[3];        /* And what it has said of it.          */
+#endif
+static char     bt_file[80];       /* What wants to come.                  */
+#if IS_SIM800
+static char     bt_file_text[64];  /* And what is in it.                   */
+static uint32_t bt_file_from;
+#endif
 static bool     bt_ours;           /* We have asked that one to pair.      */
 static bool     bt_heard_word;     /* What comes is told.                  */
 static bool     bt_serves;         /* Others can connect.                  */
 static unsigned bt_mode;           /* What it has to ask with.             */
 static unsigned bt_next_mode;      /* The same, and the PIN, once it has   */
 static char     bt_next_pin[8];    /* been off.                            */
+
+/* And its BLE. */
+static bool     ble_whole;         /* No services are added any more.      */
+static bool     ble_registered;
+static bool     ble_waits;         /* The other end wants an answer.       */
+#if !IS_SIM800
+static fake_ble_t *ble_about;      /* And what it asks for.                */
+#endif
+#if IS_A7670
+static uint32_t ble_offset;        /* From which byte on.                  */
+static uint64_t ble_searched;      /* When it knows what the other one has. */
+static char     ble_own[24];       /* The address it was given.            */
+#endif
 
 static char     heard[HEARD_SIZE];
 static uint32_t heard_len;
@@ -222,6 +247,36 @@ static void drop_connections(uint32_t end)
     fake.listens = 0U;
 }
 
+/* Nobody is connected any more. */
+static void bt_alone(void)
+{
+    fake.bt_linked = FAKE_NEAR;
+    fake.bt_sound  = 0U;
+    bt_tells       = false;
+    bt_tells_sound = false;
+    bt_file[0]     = '\0';
+
+    for (uint32_t i = 0U; i < FAKE_KINDS; i++)
+    {
+        fake.bt_with[i] = FAKE_NEAR;
+    }
+}
+
+/* Whatever it was told before is gone. */
+static void ble_power(bool on)
+{
+    fake.ble_on            = on;
+    fake.ble_client        = false;
+    fake.ble_visible       = false;
+    fake.ble_scans         = false;
+    fake.ble_service_count = 0U;
+    fake.ble_ours_count    = 0U;
+    fake.ble_linked        = FAKE_NEAR;
+    ble_whole              = false;
+    ble_registered         = false;
+    ble_waits              = false;
+}
+
 static void go_off(void)
 {
     fake.on     = false;
@@ -233,8 +288,9 @@ static void go_off(void)
     told_len    = 0U;
 
     drop_connections(FAKE_CONNECTIONS);
-    fake.bt_on     = false;
-    fake.bt_linked = FAKE_NEAR;
+    fake.bt_on = false;
+    bt_alone();
+    ble_power(false);
 }
 
 /* It runs from now on, with everything as it was saved. */
@@ -801,11 +857,11 @@ static bool bt_ready(void)
 
 static void bt_power(bool on)
 {
-    fake.bt_on     = on;
-    fake.bt_linked = FAKE_NEAR;
-    bt_ready_at    = now + 700000U;
-    bt_asking      = FAKE_NEAR;
-    bt_calling     = FAKE_NEAR;
+    fake.bt_on  = on;
+    bt_ready_at = now + 700000U;
+    bt_asking   = FAKE_NEAR;
+    bt_calling  = FAKE_NEAR;
+    bt_alone();
 
     if (on)
     {
@@ -958,7 +1014,8 @@ static void bt_call(uint32_t near)
 {
     if (IS_SIM800)
     {
-        bt_calling = near;
+        bt_calling    = near;
+        bt_calling_as = FAKE_KINDS;
         line("+BTCONNECTING: \"%s\",\"SPP\"", bt_address(near));
     }
     else
@@ -986,6 +1043,190 @@ static void bt_unlink(void)
         line("+QBTSPPSDCON: \"%s\"", bt_address(near));
     }
 }
+
+#if IS_SIM800 || IS_QUECTEL
+#if IS_SIM800
+static const char *const bt_kinds[] = {"HFP(AG)", "HFP", "A2DP", "AVRCP"};
+#endif
+
+/* How the call of the phone goes. */
+static void bt_say_call(void)
+{
+    uint32_t state = fake.bt_call;
+    uint32_t setup = (state == 4U) ? 1U : ((state == 2U) || (state == 3U)) ? state : 0U;
+
+    if (fake.bt_with[FAKE_PHONE] == FAKE_NEAR)
+    {
+        /* It does not know. */
+    }
+#if IS_QUECTEL
+    else
+    {
+        static const char *const names[] = {"L", "S", "H"};
+        uint32_t                 says[3] = {(state <= 1U) ? 1U : 0U, setup, (state == 1U) ? 2U : 0U};
+
+        for (uint32_t i = 0U; i < 3U; i++)
+        {
+            /* Only what is new. */
+            if (says[i] != bt_said[i])
+            {
+                line("+QBTHFPCAL%s: %lu,\"%s\"", names[i], (unsigned long)says[i],
+                     bt_address(fake.bt_with[FAKE_PHONE]));
+            }
+
+            bt_said[i] = says[i];
+        }
+    }
+#else
+    else
+    {
+        if (bt_tells && ((fake.bt_lists & 1U) != 0U))
+        {
+            line("+BTCIND: 1,1,%u,%lu,%u,5,0,4", (state <= 1U) ? 1U : 0U, (unsigned long)setup,
+                 (state == 1U) ? 2U : 0U);
+        }
+        else if (bt_tells)
+        {
+            line("+BTCLCCS: 1,0");
+        }
+        else
+        {
+            /* It was not asked to. */
+        }
+
+        if (state == 4U)
+        {
+            line("BTRING");
+        }
+    }
+#endif
+}
+
+/* A device is connected as something. */
+static void bt_open(uint32_t near, uint32_t what)
+{
+    fake.bt_with[what] = near;
+
+#if IS_SIM800
+    line("+BTCONNECT: %lu,\"%s\",%s,\"%s\"", (unsigned long)(what + 2U), fake.near[near].name, bt_address(near),
+         bt_kinds[what]);
+
+    if ((what == FAKE_MUSIC) && !fake.bt_no_buttons)
+    {
+        /* They come by themselves. */
+        slowly();
+        bt_open(near, FAKE_BUTTONS);
+    }
+#else
+    if (what == FAKE_PHONE)
+    {
+        line("+QBTHFPNET: 1,\"%s\"", bt_address(near));
+
+        /* All of it now. */
+        memset(bt_said, 0xFF, sizeof(bt_said));
+        bt_say_call();
+        line("+QBTHFPSCON: \"%s\"", bt_address(near));
+    }
+    else
+    {
+        line("+QBTA2DPSCON: 1,\"%s\"", bt_address(near));
+        slowly();
+        line("+QBTA2DPSCON: 2,\"%s\"", bt_address(near));
+        line("+QBTAVRCPSCON: 2,\"%s\"", bt_address(near));
+        fake.bt_with[FAKE_BUTTONS] = near;
+    }
+#endif
+}
+
+/* And is not any more. */
+static void bt_shut(uint32_t what)
+{
+    uint32_t near = fake.bt_with[what];
+
+    TEST_ASSERT_TRUE(near != FAKE_NEAR);
+    fake.bt_with[what] = FAKE_NEAR;
+
+#if IS_SIM800
+    line("+BTDISCONN: \"%s\",%s,\"%s\"", fake.near[near].name, bt_address(near), bt_kinds[what]);
+
+    if (what == FAKE_HEADSET)
+    {
+        fake.bt_sound = 0U;
+        line("+CHFA: 0");
+    }
+
+    if ((what == FAKE_MUSIC) && (fake.bt_with[FAKE_BUTTONS] != FAKE_NEAR))
+    {
+        bt_shut(FAKE_BUTTONS);
+    }
+#else
+    if (what == FAKE_PHONE)
+    {
+        line("+QBTHFPSDCON: \"%s\"", bt_address(near));
+    }
+    else
+    {
+        fake.bt_with[FAKE_BUTTONS] = FAKE_NEAR;
+        line("+QBTA2DPSDCON: 3,\"%s\"", bt_address(near));
+        line("+QBTA2DPSDCON: 0,\"%s\"", bt_address(near));
+    }
+#endif
+}
+
+/* The phone calls somebody. */
+static void bt_dial(const char *whom)
+{
+    if (whom != NULL)
+    {
+        (void)snprintf(fake.bt_number, sizeof(fake.bt_number), "%.31s", whom);
+    }
+
+    fake.bt_call = 2U;
+    slowly();
+    bt_say_call();
+}
+
+/* The phone takes a call, or ends it. */
+static void bt_take(bool take)
+{
+    ends(fake.bt_call != FAKE_NO_CALL);
+
+    if (fake.bt_call != FAKE_NO_CALL)
+    {
+        fake.bt_call = take ? 0U : FAKE_NO_CALL;
+        slowly();
+        bt_say_call();
+    }
+}
+
+/* Its music begins or ends. */
+static void bt_sound(bool on)
+{
+#if IS_SIM800
+    if (bt_tells_sound)
+    {
+        line("+BTACI: %u", on ? 2U : 0U);
+    }
+#else
+    line(on ? "+QBTA2DPAUDIOSTART: 2,\"%s\"" : "+QBTA2DPAUDIOSTOPPED: 1,\"%s\"",
+         bt_address(fake.bt_with[FAKE_MUSIC]));
+#endif
+}
+
+/* It was told what to do with it. */
+static void bt_do(unsigned what, bool plays, bool ends_it)
+{
+    size_t len = strlen(fake.bt_does);
+
+    (void)snprintf(&fake.bt_does[len], sizeof(fake.bt_does) - len, "%u", what);
+
+    if (plays || ends_it)
+    {
+        slowly();
+        bt_sound(plays);
+    }
+}
+#endif
 
 #if !IS_QUECTEL
 /* We begin to pair with a device, and it may ask for something first. */
@@ -1069,7 +1310,7 @@ static void bt_given(void)
 
 static bool obey_bt(void)
 {
-    bool     done = is("AT+BT");
+    bool     done = is("AT+BT") || is("AT+CHFA=");
     unsigned a;
     unsigned b;
     char     text[64];
@@ -1152,12 +1393,31 @@ static bool obey_bt(void)
     }
     else if (sscanf(told, "AT+BTCONNECT=%u,%u", &a, &b) == 2)
     {
-        TEST_ASSERT_EQUAL_UINT32(4U, b);
         TEST_ASSERT_TRUE((a > 0U) && (a <= fake.bt_paired_count));
-        ends(fake.bt_linked == FAKE_NEAR);
-        slowly();
         a = fake.bt_paired[a - 1U];
-        bt_link(a, !fake.near[a].away && !fake.near[a].closed, true);
+
+        if (b == 4U)
+        {
+            ends(fake.bt_linked == FAKE_NEAR);
+            slowly();
+            bt_link(a, !fake.near[a].away && !fake.near[a].closed, true);
+        }
+        else
+        {
+            TEST_ASSERT_TRUE((b == 1U) || (b == 2U) || (b == 6U));
+            b = (b == 1U) ? FAKE_MUSIC : (b == 2U) ? FAKE_PHONE : FAKE_HEADSET;
+            ends(fake.bt_with[b] == FAKE_NEAR);
+            slowly();
+
+            if (!fake.near[a].away && !fake.near[a].closed)
+            {
+                bt_open(a, b);
+            }
+            else
+            {
+                line("+BTCONNECT: 0");
+            }
+        }
     }
     else if (sscanf(told, "AT+BTACPT=%u", &a) == 1)
     {
@@ -1169,18 +1429,170 @@ static bool obey_bt(void)
             bt_calling = FAKE_NEAR;
             slowly();
 
-            if (a == 1U)
+            if ((a == 1U) && (bt_calling_as == FAKE_KINDS))
             {
                 bt_link(b, true, false);
+            }
+            else if (a == 1U)
+            {
+                bt_open(b, bt_calling_as);
+            }
+            else
+            {
+                line("+BTDISCONN: \"%s\",%s,\"%s\"", fake.near[b].name, bt_address(b),
+                     (bt_calling_as == FAKE_KINDS) ? "SPP" : bt_kinds[bt_calling_as]);
             }
         }
     }
     else if (sscanf(told, "AT+BTDISCONN=%u", &a) == 1)
     {
-        TEST_ASSERT_EQUAL_UINT32(1U, a);
-        ends(fake.bt_linked != FAKE_NEAR);
+        TEST_ASSERT_TRUE((a >= 1U) && (a <= 4U));
+        ends(((a == 1U) ? fake.bt_linked : fake.bt_with[a - 2U]) != FAKE_NEAR);
         slowly();
-        bt_unlink();
+
+        if (a == 1U)
+        {
+            bt_unlink();
+        }
+        else
+        {
+            bt_shut(a - 2U);
+        }
+    }
+    else if (sscanf(told, "AT+CHFA=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE((a != 5U) || (fake.bt_with[FAKE_HEADSET] != FAKE_NEAR));
+        fake.bt_sound = a;
+        ends(true);
+    }
+    else if (is_all("AT+BTACI=1"))
+    {
+        bt_tells_sound = true;
+        ends(bt_ready());
+    }
+    else if (is_all("AT+BTCIND=1") || is_all("AT+BTCLCCS=1"))
+    {
+        bool knows = !fake.bt_quiet && ((fake.bt_lists & (is("AT+BTCIND") ? 1U : 2U)) != 0U);
+
+        bt_tells = bt_tells || knows;
+        ends(knows);
+    }
+    else if (is_all("AT+BTCLCC?"))
+    {
+        if (((fake.bt_lists & 1U) != 0U) && (fake.bt_with[FAKE_PHONE] != FAKE_NEAR))
+        {
+            if (fake.bt_call == FAKE_NO_CALL)
+            {
+                line("+BTCLCC: 0");
+            }
+            else
+            {
+                line("+BTCLCC: 1,1,%lu,0,0,\"%s\",145", (unsigned long)fake.bt_call, fake.bt_number);
+            }
+
+            ends(true);
+        }
+        else
+        {
+            ends(false);
+        }
+    }
+    else if (is_all("AT+BTCLCCS"))
+    {
+        static const uint32_t states[] = {4U, 8U, 1U, 1U, 2U};
+
+        if (((fake.bt_lists & 2U) != 0U) && (fake.bt_with[FAKE_PHONE] != FAKE_NEAR))
+        {
+            if (fake.bt_second)
+            {
+                /* It has another one, that waits. */
+                line("+BTCLCCS: 1,8,\"+10000000009\",2");
+            }
+
+            if (fake.bt_call == FAKE_NO_CALL)
+            {
+                line("+BTCLCCS: 1,0");
+            }
+            else
+            {
+                line("+BTCLCCS: 1,%lu,\"%s\",1", (unsigned long)states[fake.bt_call], fake.bt_number);
+            }
+
+            ends(true);
+        }
+        else
+        {
+            ends(false);
+        }
+    }
+    else if ((sscanf(told, "AT+BTATD=%31s", text) == 1) || is_all("AT+BTATDL"))
+    {
+        ends(fake.bt_with[FAKE_PHONE] != FAKE_NEAR);
+        bt_dial(is_all("AT+BTATDL") ? NULL : text);
+    }
+    else if (is_all("AT+BTATA") || is_all("AT+BTATH"))
+    {
+        bt_take(is_all("AT+BTATA"));
+    }
+    else if (sscanf(told, "AT+BTVTS=%1s", text) == 1)
+    {
+        TEST_ASSERT_EQUAL_UINT32(10U, told_len);
+        strcat(fake.bt_keys, text);
+        ends(fake.bt_call == 0U);
+    }
+    else if (sscanf(told, "AT+BTVGS=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE(a <= 15U);
+        fake.bt_volume = a;
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BTAVRCOP=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE(a <= 6U);
+        ends(fake.bt_with[FAKE_BUTTONS] != FAKE_NEAR);
+        bt_do(a, a == 1U, (a == 0U) || (a == 2U));
+    }
+    else if (sscanf(told, "AT+BTOPPPUSH=%u,C:\\User\\%63[^\r]", &a, text) == 2)
+    {
+        TEST_ASSERT_TRUE((a > 0U) && (a <= fake.bt_paired_count));
+        a = fake.bt_paired[a - 1U];
+
+        if (fake_file(text, false) == NULL)
+        {
+            ends(false);
+        }
+        else
+        {
+            ends(true);
+            slowly();
+
+            if (!fake.near[a].away)
+            {
+                (void)snprintf(fake.bt_pushed, sizeof(fake.bt_pushed), "%s", fake.near[a].closed ? "" : text);
+                line("+BTOPPPUSH: %u", fake.near[a].closed ? 0U : 1U);
+            }
+        }
+    }
+    else if (sscanf(told, "AT+BTOPPACPT=%u", &a) == 1)
+    {
+        ends(bt_file[0] != '\0');
+
+        if (a == 1U)
+        {
+            fake_file_t *file = fake_file(bt_file, true);
+
+            TEST_ASSERT_NOT_NULL(file);
+            file->size = (uint32_t)strlen(bt_file_text);
+            memcpy(file->data, bt_file_text, file->size);
+            slowly();
+
+            if (!fake.near[bt_file_from].away)
+            {
+                line("+BTOPPPUSH: %u", fake.bt_breaks ? 2U : 1U);
+            }
+        }
+
+        bt_file[0] = '\0';
     }
     else if (sscanf(told, "AT+BTSPPSEND=%u", &a) == 1)
     {
@@ -1204,6 +1616,85 @@ static bool obey_bt(void)
     return done;
 }
 #elif IS_QUECTEL
+/* That command was for the one that is connected as this. */
+static bool bt_right(uint32_t what, const char *address)
+{
+    bool right = (fake.bt_with[what] != FAKE_NEAR);
+
+    if (right)
+    {
+        TEST_ASSERT_EQUAL_STRING(bt_address(fake.bt_with[what]), address);
+    }
+
+    return right;
+}
+
+/* Calls and music. */
+static bool obey_bt_sound(void)
+{
+    bool     done = true;
+    char     address[16];
+    char     text[32];
+    unsigned a;
+
+    if (sscanf(told, "AT+QBTHFPDISCONN=\"%12[0-9a-f]\"", address) == 1)
+    {
+        ends(bt_right(FAKE_PHONE, address));
+        bt_shut(FAKE_PHONE);
+    }
+    else if (sscanf(told, "AT+QBTA2DPDISCONN=\"%12[0-9a-f]\"", address) == 1)
+    {
+        ends(bt_right(FAKE_MUSIC, address));
+        bt_shut(FAKE_MUSIC);
+    }
+    else if (sscanf(told, "AT+QBTHFPDIAL=0,\"%12[0-9a-f]\",\"%31[^\"]\"", address, text) == 2)
+    {
+        ends(bt_right(FAKE_PHONE, address));
+        bt_dial(text);
+    }
+    else if (sscanf(told, "AT+QBTHFPDIAL=1,\"%12[0-9a-f]\"", address) == 1)
+    {
+        ends(bt_right(FAKE_PHONE, address));
+        bt_dial(NULL);
+    }
+    else if (sscanf(told, "AT+QBTHFPCALL=%u,\"%12[0-9a-f]\"", &a, address) == 2)
+    {
+        /* 0 refuses one that comes in, 1 answers it, and 2 ends one. */
+        TEST_ASSERT_TRUE((a == 1U) || (a == ((fake.bt_call == 4U) ? 0U : 2U)));
+        TEST_ASSERT_TRUE(bt_right(FAKE_PHONE, address));
+        bt_take(a == 1U);
+    }
+    else if (sscanf(told, "AT+QBTHFPVOL=%u,\"%12[0-9a-f]\"", &a, address) == 2)
+    {
+        TEST_ASSERT_TRUE((a >= 1U) && (a <= 15U));
+        fake.bt_volume = a;
+        ends(bt_right(FAKE_PHONE, address));
+    }
+    else if (sscanf(told, "AT+QBTAVRCPCTRL=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE(a <= 3U);
+        ends(fake.bt_with[FAKE_BUTTONS] != FAKE_NEAR);
+        bt_do(a, a == 1U, a == 0U);
+    }
+    else if (is_all("AT+QBTAVRCPVOL?"))
+    {
+        line("+QBTAVRCPVOL: %lu", (unsigned long)fake.bt_loud);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+QBTAVRCPVOL=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE(a <= 127U);
+        fake.bt_loud = a;
+        ends(true);
+    }
+    else
+    {
+        done = false;
+    }
+
+    return done;
+}
+
 static bool obey_bt(void)
 {
     bool        done = is("AT+QBT");
@@ -1220,14 +1711,18 @@ static bool obey_bt(void)
     }
     else if (is_all("AT+QBTPWR?"))
     {
-        line("+QBTPWR: %u", fake.bt_on ? 4U : 0U);
+        line("+QBTPWR: %u", (fake.bt_on || fake.ble_on) ? (unsigned)fake.bt_can : 0U);
         ends(true);
     }
     else if (sscanf(told, "AT+QBTPWR=%u", &a) == 1)
     {
-        TEST_ASSERT_TRUE((a == 0U) || (a == 4U));
+        TEST_ASSERT_TRUE_MESSAGE(((a & 3U) != 3U) && ((a & ~31U) == 0U), "nothing it can be at once");
+        TEST_ASSERT_TRUE_MESSAGE((a == 0U) || (!fake.bt_on && !fake.ble_on), "it is on already");
         fake.bt_visible = false;
-        bt_power(a == 4U);
+        fake.bt_can     = a;
+        bt_power((a & 4U) != 0U);
+        ble_power((a & 3U) != 0U);
+        fake.ble_client = ((a & 2U) != 0U);
 
         /* It answers once that is done. */
         bt_ready_at = now;
@@ -1237,7 +1732,7 @@ static bool obey_bt(void)
     else if (is("AT+QBTNAME=0,\"") && (told[told_len - 1U] == '"'))
     {
         (void)snprintf(fake.bt_name, sizeof(fake.bt_name), "%.*s", (int)(told_len - 15U), &text[1]);
-        ends(bt_ready());
+        ends(bt_ready() || fake.ble_on);
     }
     else if (is_all("AT+QBTSCANMODE=3"))
     {
@@ -1253,20 +1748,35 @@ static bool obey_bt(void)
     {
         ends(true);
     }
-    else if (is("AT+QBTSPPCONN=\"") && (told_len == 28U))
+    else if ((is("AT+QBTSPPCONN=\"") || is("AT+QBTHFPCONN=\"")) && (told_len == 28U))
     {
+        bool serial = is("AT+QBTSPPCONN");
+
         for (a = 0U; a < fake.near_count; a++)
         {
             near = (strncmp(&text[1], bt_address(a), 12U) == 0) ? a : near;
         }
 
-        ends(fake.bt_linked == FAKE_NEAR);
+        ends((serial ? fake.bt_linked : fake.bt_with[FAKE_PHONE]) == FAKE_NEAR);
         slowly();
 
         if ((near != FAKE_NEAR) && !fake.near[near].away)
         {
             bt_pair(near, !fake.near[near].shy);
-            bt_link(near, !fake.near[near].shy && !fake.near[near].closed, true);
+
+            if (serial)
+            {
+                bt_link(near, !fake.near[near].shy && !fake.near[near].closed, true);
+            }
+            else if (!fake.near[near].shy && !fake.near[near].closed)
+            {
+                TEST_ASSERT_TRUE((fake.bt_can & 8U) != 0U);
+                bt_open(near, FAKE_PHONE);
+            }
+            else
+            {
+                /* It says nothing. */
+            }
         }
     }
     else if (is_all("AT+QBTSPPDISCONN"))
@@ -1285,7 +1795,7 @@ static bool obey_bt(void)
     }
     else
     {
-        done = false;
+        done = obey_bt_sound();
     }
 
     return done;
@@ -1310,7 +1820,7 @@ static uint8_t bt_hex(const char *text)
 
 static bool obey_bt(void)
 {
-    bool        done = is("AT+BT");
+    bool        done = is("AT+BT") && !is("AT+BTGATT");
     unsigned    a;
     unsigned    b;
     char        text[64] = "";
@@ -1333,6 +1843,11 @@ static bool obey_bt(void)
         ends(true);
         bt_power(a == 1U);
         fake.bt_visible = (a == 1U);
+
+        if (!IS_A7670)
+        {
+            ble_power(a == 1U);
+        }
     }
     else if (sscanf(told, IS_A7670 ? "AT+BTHOST=%63[^\"]" : "AT+BTHOST=\"%63[^\"]\"", text) == 1)
     {
@@ -1460,6 +1975,1027 @@ static bool obey_bt(void)
 }
 #endif
 
+/*
+ * ****************************************************************************************************
+ * The module's BLE
+ * ****************************************************************************************************
+*/
+
+#if !IS_SIM800
+#if IS_A7670 || IS_QUECTEL
+/* Bytes out of digits. How many. */
+static uint32_t ble_bytes(uint8_t *out, const char *text)
+{
+    uint32_t len = (uint32_t)strspn(text, "0123456789ABCDEFabcdef");
+    unsigned byte;
+
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0U, len % 2U, "half a byte");
+
+    for (uint32_t i = 0U; i < len; i += 2U)
+    {
+        (void)sscanf(&text[i], "%2x", &byte);
+        out[i / 2U] = (uint8_t)byte;
+    }
+
+    return len / 2U;
+}
+#endif
+
+/* Digits out of bytes. */
+static const char *ble_digits(const void *data, size_t len)
+{
+    static char text[640];
+
+    text[0] = '\0';
+
+    for (size_t i = 0U; i < len; i++)
+    {
+        (void)snprintf(&text[2U * i], 3U, "%02X", ((const uint8_t *)data)[i]);
+    }
+
+    return text;
+}
+
+/* A read that is not over. */
+#if IS_A7670
+static void ble_ask(void);
+#endif
+
+/* A new characteristic of ours. */
+static fake_ble_t *ble_add(const char *uuid, uint32_t what, uint32_t may)
+{
+    fake_ble_t *one = &fake.ble_ours[fake.ble_ours_count];
+
+    TEST_ASSERT_TRUE_MESSAGE(fake.ble_on && !ble_whole && (fake.ble_service_count > 0U), "not now");
+    TEST_ASSERT_TRUE(fake.ble_ours_count < FAKE_BLE);
+    memset(one, 0, sizeof(*one));
+    (void)snprintf(one->uuid, sizeof(one->uuid), "%.32s", uuid);
+    one->service = fake.ble_service_count - 1U;
+    one->what    = what;
+    one->may     = may;
+    fake.ble_ours_count++;
+
+    return one;
+}
+
+static void ble_add_service(const char *uuid)
+{
+    TEST_ASSERT_TRUE_MESSAGE(fake.ble_on && !ble_whole, "not now");
+    TEST_ASSERT_TRUE(fake.ble_service_count < FAKE_BLE);
+    (void)snprintf(fake.ble_services[fake.ble_service_count], sizeof(fake.ble_services[0]), "%.32s", uuid);
+    fake.ble_service_count++;
+}
+
+#if IS_A7670 || IS_QUECTEL
+/* All have their numbers now: one of the service, two for each and one for its descriptor. */
+static void ble_count(fake_ble_t *list, uint32_t count)
+{
+    uint32_t handle  = 16U;
+    uint32_t service = UINT32_MAX;
+
+    for (uint32_t i = 0U; i < count; i++)
+    {
+        handle         += (list[i].service != service) ? 1U : 0U;
+        service         = list[i].service;
+        list[i].handle  = handle + 1U;
+        list[i].asked   = ((list[i].what & 0x30U) != 0U) ? (handle + 2U) : 0U;
+        handle         += (list[i].asked != 0U) ? 3U : 2U;
+    }
+}
+#endif
+
+#if !IS_A7670
+static fake_ble_t *ble_find(fake_ble_t *list, uint32_t count, uint32_t handle)
+{
+    fake_ble_t *one = NULL;
+
+    for (uint32_t i = 0U; (i < count) && (one == NULL); i++)
+    {
+        one = ((list[i].handle == handle) || ((list[i].asked != 0U) && (list[i].asked == handle))) ? &list[i] : NULL;
+    }
+
+    return one;
+}
+#endif
+
+/* What was told to the other end, if that has asked for it. */
+static bool ble_told(const fake_ble_t *one, uint32_t how, const uint8_t *data, uint32_t len)
+{
+    bool good = (fake.ble_linked != FAKE_NEAR) && (one != NULL) && (one->wants == how);
+
+    if (good)
+    {
+        TEST_ASSERT_TRUE_MESSAGE((one->what & ((how == 1U) ? 0x10U : 0x20U)) != 0U, "it cannot do that");
+        memcpy(fake.ble_got, data, len);
+        fake.ble_got_len = len;
+        fake.ble_tells++;
+    }
+
+    return good;
+}
+#endif
+
+#if IS_SIM800
+static bool obey_ble(void)
+{
+    return false;
+}
+#elif IS_QUECTEL
+/* A UUID as it writes them: 1,<number> or 0,"<the bytes, the last one first>". Behind it. */
+static const char *ble_uuid(char *out, const char *text)
+{
+    unsigned value;
+    int      used = 0;
+
+    if (sscanf(text, "1,%u%n", &value, &used) == 1)
+    {
+        (void)snprintf(out, 36U, "%04X", value);
+    }
+    else
+    {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(text, "0,\"", 3U), "no UUID");
+        TEST_ASSERT_EQUAL_CHAR('"', text[35]);
+
+        for (uint32_t i = 0U; i < 32U; i += 2U)
+        {
+            out[i]      = text[3U + 30U - i];
+            out[i + 1U] = text[3U + 31U - i];
+        }
+
+        out[32] = '\0';
+        used    = 36;
+    }
+
+    return &text[used];
+}
+
+/* The same the other way round, for a line. */
+static const char *ble_says(const char *uuid)
+{
+    static char text[36];
+
+    if (strlen(uuid) == 4U)
+    {
+        unsigned value;
+
+        (void)sscanf(uuid, "%4x", &value);
+        (void)snprintf(text, sizeof(text), "%u", value);
+    }
+    else
+    {
+        for (uint32_t i = 0U; i < 32U; i += 2U)
+        {
+            text[i]      = (char)tolower((unsigned char)uuid[30U - i]);
+            text[i + 1U] = (char)tolower((unsigned char)uuid[31U - i]);
+        }
+
+        text[32] = '\0';
+    }
+
+    return text;
+}
+
+/* One of ours, by its service and its place in there. */
+static fake_ble_t *ble_ours(uint32_t service, uint32_t place)
+{
+    fake_ble_t *one = NULL;
+    uint32_t   next = 0U;
+
+    for (uint32_t i = 0U; (i < fake.ble_ours_count) && (one == NULL); i++)
+    {
+        if (fake.ble_ours[i].service == service)
+        {
+            one = (next == place) ? &fake.ble_ours[i] : NULL;
+            next++;
+        }
+    }
+
+    TEST_ASSERT_NOT_NULL_MESSAGE(one, "there is no such one");
+
+    return one;
+}
+
+/* The devices nearby, over the time until somebody tells it to stop. */
+static void ble_search(void)
+{
+    for (uint32_t i = 0U; i < (2U * fake.near_count); i++)
+    {
+        uint32_t    near = i % fake.near_count;
+        const char *text = fake.near[near].name;
+        size_t      len  = strlen(text);
+
+        wait_us += 300000U;
+
+        /* First what it shows, then its name, for which it was asked. */
+        if (fake.near[near].away)
+        {
+            /* Not a word. */
+        }
+        else if (i < fake.near_count)
+        {
+            line("+QBTSCANDATAIND: ,%u,\"%s\",67,0,\"02010603030F18\"", near % 2U, bt_address(near));
+        }
+        else
+        {
+            line("+QBTSCANDATAIND: %s,%u,\"%s\",67,4,\"%02X09%s020A08\"", text, near % 2U, bt_address(near),
+                 (unsigned)(len + 1U), ble_digits(text, len));
+        }
+    }
+}
+
+static bool obey_ble_server(void)
+{
+    bool        done = true;
+    unsigned    a;
+    unsigned    b;
+    unsigned    c;
+    unsigned    d;
+    char        uuid[36];
+    uint8_t     bytes[300];
+    const char  *next;
+    fake_ble_t *one;
+    int         used = 0;
+
+    if (is_all("AT+QBTGATADV=1,128,160,0,0,7,0"))
+    {
+        ends(fake.ble_on && !fake.ble_client);
+    }
+    else if (sscanf(told, "AT+QBTADVDATA=%u,\"%70[0-9A-F]\"", &a, fake.ble_shows) == 2)
+    {
+        TEST_ASSERT_EQUAL_UINT32(a, strlen(fake.ble_shows) / 2U);
+        TEST_ASSERT_TRUE_MESSAGE(a <= 31U, "more than one may show");
+        ends(true);
+    }
+    else if (sscanf(told, "AT+QBTADVRSPDATA=%u,\"%n", &a, &used) == 1)
+    {
+        TEST_ASSERT_EQUAL_UINT32(a, ble_bytes(bytes, &told[used]));
+        TEST_ASSERT_TRUE_MESSAGE(a <= 31U, "more than one may show");
+        TEST_ASSERT_EQUAL_UINT8(a - 1U, bytes[0]);
+        TEST_ASSERT_EQUAL_UINT8(9U, bytes[1]);
+        (void)snprintf(fake.ble_name, sizeof(fake.ble_name), "%.*s", (int)(a - 2U), (char *)&bytes[2]);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+QBTGATSS=%u,%n", &a, &used) == 1)
+    {
+        next = ble_uuid(uuid, &told[used]);
+        TEST_ASSERT_EQUAL_STRING(",1", next);
+        TEST_ASSERT_EQUAL_UINT32(fake.ble_service_count, a);
+        ble_add_service(uuid);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+QBTGATSC=%u,%u,%u,%n", &a, &b, &c, &used) == 3)
+    {
+        next = ble_uuid(uuid, &told[used]);
+        TEST_ASSERT_EQUAL_STRING("", next);
+        TEST_ASSERT_EQUAL_UINT32(fake.ble_service_count - 1U, a);
+        one = ble_add(uuid, c, 0U);
+        TEST_ASSERT_EQUAL_PTR(one, ble_ours(a, b));
+        ends(true);
+    }
+    else if (sscanf(told, "AT+QBTGATSCV=%u,%u,%u,%n", &a, &b, &c, &used) == 3)
+    {
+        one  = ble_ours(a, b);
+        next = ble_uuid(uuid, &told[used]);
+        TEST_ASSERT_EQUAL_STRING(one->uuid, uuid);
+        TEST_ASSERT_EQUAL_INT(1, sscanf(next, ",%u,\"%n", &d, &used));
+        one->may = c;
+        one->len = d;
+        TEST_ASSERT_EQUAL_UINT32(d, ble_bytes(one->value, &next[used]));
+        ends(!ble_whole);
+    }
+    else if (sscanf(told, "AT+QBTGATSCD=%u,%u,3,1,10498,2,\"0000%n", &a, &b, &used) == 2)
+    {
+        one = ble_ours(a, b);
+        TEST_ASSERT_EQUAL_STRING("\"", &told[used]);
+        TEST_ASSERT_EQUAL_UINT32(0U, one->asked);
+        one->asked = 1U;
+        ends(!ble_whole);
+    }
+    else if (is_all("AT+QBTGATSSC=1,1"))
+    {
+        for (a = 0U; a < fake.ble_ours_count; a++)
+        {
+            /* Whoever says that it tells has a place to ask for it. */
+            TEST_ASSERT_EQUAL_INT((fake.ble_ours[a].what & 0x30U) != 0U, fake.ble_ours[a].asked != 0U);
+        }
+
+        ble_count(fake.ble_ours, fake.ble_ours_count);
+        ble_whole = true;
+        ends(true);
+    }
+    else if (is_all("AT+QBTADV=1"))
+    {
+        TEST_ASSERT_TRUE(ble_whole && !fake.ble_visible && (fake.ble_linked == FAKE_NEAR));
+        fake.ble_visible = true;
+        ends(true);
+    }
+    else if (sscanf(told, "AT+QBTGATCHSCV=%u,%u,%u,\"%n", &a, &b, &c, &used) == 3)
+    {
+        one      = ble_ours(a, b);
+        one->len = ble_bytes(one->value, &told[used]);
+        TEST_ASSERT_EQUAL_UINT32(c, one->len);
+        ends(true);
+    }
+    else if ((sscanf(told, "AT+QBTGATSNOD=0,%u,%u,%u,\"%n", &a, &b, &c, &used) == 3) ||
+             (sscanf(told, "AT+QBTGATSIND=0,%u,%u,%u,\"%n", &a, &b, &c, &used) == 3))
+    {
+        TEST_ASSERT_EQUAL_UINT32(5U, a);
+        TEST_ASSERT_EQUAL_UINT32(c, ble_bytes(bytes, &told[used]));
+        ends(ble_told(ble_find(fake.ble_ours, fake.ble_ours_count, b), is("AT+QBTGATSNOD") ? 1U : 2U, bytes, c));
+    }
+    else
+    {
+        done = false;
+    }
+
+    return done;
+}
+
+static bool obey_ble_client(void)
+{
+    bool        done = true;
+    unsigned    a;
+    unsigned    b;
+    unsigned    c;
+    char        text[700];
+    uint32_t    near = FAKE_NEAR;
+    fake_ble_t *one;
+    int         used = 0;
+
+    if (is_all("AT+QBTSCANPARA=1,96,48,0,0"))
+    {
+        ends(true);
+    }
+    else if (sscanf(told, "AT+QBTGATSCAN=%u", &a) == 1)
+    {
+        ends(fake.ble_scans != (a == 1U));
+        fake.ble_scans = (a == 1U);
+
+        if (a == 1U)
+        {
+            ble_search();
+        }
+    }
+    else if (sscanf(told, "AT+QBTGATCONN=1,%u,\"%n", &a, &used) == 1)
+    {
+        TEST_ASSERT_FALSE_MESSAGE(fake.ble_scans, "it still looks for others");
+
+        for (b = 0U; b < fake.near_count; b++)
+        {
+            near = (strncmp(&told[used], bt_address(b), 12U) == 0) ? b : near;
+        }
+
+        TEST_ASSERT_TRUE(near != FAKE_NEAR);
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(near % 2U, a, "another kind of address");
+        ends(true);
+        slowly();
+
+        if (!fake.near[near].shy)
+        {
+            ble_count(fake.ble_there, fake.ble_there_count);
+            fake.ble_linked = near;
+            line("+QBTGATSCON: 5,\"%s\"", bt_address(near));
+            line("+QBTGATMTU: 5,247");
+        }
+    }
+    else if (fake.ble_linked == FAKE_NEAR)
+    {
+        ends(false);
+    }
+    else if (is_all("AT+QBTGATCHAR=5,1,65535"))
+    {
+        ends(true);
+        slowly();
+
+        /* At most four in a line. */
+        for (a = 0U; a < fake.ble_there_count; a += 4U)
+        {
+            b    = ((fake.ble_there_count - a) < 4U) ? (fake.ble_there_count - a) : 4U;
+            used = snprintf(text, sizeof(text), "+QBTCHARDATA: %u", b);
+
+            for (c = a; c < (a + b); c++)
+            {
+                one   = &fake.ble_there[c];
+                used += snprintf(&text[used], sizeof(text) - (size_t)used, ",%s,%lu,%lu,%lu", ble_says(one->uuid),
+                                 (unsigned long)(one->handle - 1U), (unsigned long)one->handle,
+                                 (unsigned long)one->what);
+            }
+
+            line("%s", text);
+        }
+
+        if (!fake.ble_quiet)
+        {
+            line("+QBTATTERR: 0x0A");
+        }
+    }
+    else if (sscanf(told, "AT+QBTGATDESC=5,%u,%u", &a, &b) == 2)
+    {
+        ends(true);
+        slowly();
+        c    = 0U;
+        used = 0;
+        text[0] = '\0';
+
+        for (uint32_t i = 0U; i < fake.ble_there_count; i++)
+        {
+            one = &fake.ble_there[i];
+
+            if ((i > 0U) && (one->service != one[-1].service) && ((one->handle - 2U) >= a) && ((one->handle - 2U) <= b))
+            {
+                used += snprintf(&text[used], sizeof(text) - (size_t)used, ",10240,%lu",
+                                 (unsigned long)(one->handle - 2U));
+                c++;
+            }
+
+            if (((one->handle - 1U) >= a) && ((one->handle - 1U) <= b))
+            {
+                used += snprintf(&text[used], sizeof(text) - (size_t)used, ",10243,%lu",
+                                 (unsigned long)(one->handle - 1U));
+                c++;
+            }
+
+            if ((one->asked != 0U) && (one->asked >= a) && (one->asked <= b))
+            {
+                used += snprintf(&text[used], sizeof(text) - (size_t)used, ",10498,%lu", (unsigned long)one->asked);
+                c++;
+            }
+        }
+
+        if (c > 0U)
+        {
+            line("+QBTDESCDATA: %u%s", c, text);
+        }
+        else
+        {
+            line("+QBTATTERR: 0x0A");
+        }
+    }
+    else if ((sscanf(told, "AT+QBTGATWRDESC=5,%u,2,\"%2x00\"", &a, &b) == 2) ||
+             (sscanf(told, "AT+QBTWRCHAR=5,%u,%u,\"%n", &a, &b, &used) == 2) ||
+             (sscanf(told, "AT+QBTWRCHARNORSP=5,%u,%u,\"%n", &a, &b, &used) == 2))
+    {
+        one = ble_find(fake.ble_there, fake.ble_there_count, a);
+        TEST_ASSERT_NOT_NULL(one);
+        ends(true);
+        slowly();
+
+        if (is("AT+QBTGATWRDESC"))
+        {
+            TEST_ASSERT_EQUAL_UINT32(one->asked, a);
+            one->wants = fake.ble_refuses ? 0U : b;
+            line("+QBTGATWRDESC: %s", fake.ble_refuses ? "FAILED" : "OK");
+        }
+        else
+        {
+            bool sure = is("AT+QBTWRCHAR=");
+
+            TEST_ASSERT_TRUE_MESSAGE((one->what & (sure ? 8U : 4U)) != 0U, "it cannot do that");
+            TEST_ASSERT_EQUAL_STRING(sure ? "\",0,0" : "\"", &told[(uint32_t)used + (2U * b)]);
+
+            if (!fake.ble_refuses)
+            {
+                one->len = ble_bytes(one->value, &told[used]);
+                TEST_ASSERT_EQUAL_UINT32(b, one->len);
+            }
+
+            line("+QBTGATWRCHAR%s: %s", sure ? "" : "NORSP", fake.ble_refuses ? "FAILED" : "OK");
+        }
+    }
+    else if (sscanf(told, "AT+QBTRDCHARHAND=5,%u,0,%u", &a, &b) == 2)
+    {
+        one = ble_find(fake.ble_there, fake.ble_there_count, a);
+        TEST_ASSERT_NOT_NULL(one);
+        TEST_ASSERT_EQUAL_UINT32(one->handle, a);
+        ends(true);
+        slowly();
+
+        if (fake.ble_refuses)
+        {
+            line("+QBTATTERR: 0x02");
+        }
+        else
+        {
+            line("+QBTGATRDCHAR: %lu,\"%s\"", (unsigned long)one->len, ble_digits(one->value, one->len));
+        }
+    }
+    else
+    {
+        done = false;
+    }
+
+    return done;
+}
+
+static bool obey_ble(void)
+{
+    bool done = is("AT+QBT") && fake.ble_on;
+
+    if (done && is_all("AT+QBTGATDISCONN=5"))
+    {
+        ends(fake.ble_linked != FAKE_NEAR);
+        fake_ble_close();
+    }
+    else
+    {
+        done = done && (fake.ble_client ? obey_ble_client() : obey_ble_server());
+    }
+
+    return done;
+}
+#elif IS_A7670
+/* What a command gives in quotes. Without HEX{} it is characters. */
+static uint32_t ble_text(uint8_t *out, const char *text)
+{
+    uint32_t len = 0U;
+
+    if (strcmp(text, "\"\"") != 0)
+    {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(text, "\"HEX{", 5U), "it takes this for characters");
+        len = ble_bytes(out, &text[5]);
+        TEST_ASSERT_EQUAL_STRING("}\"", &text[5U + (2U * len)]);
+        TEST_ASSERT_TRUE_MESSAGE(len > 0U, "nothing, and yet HEX{}");
+    }
+
+    return len;
+}
+
+/* The devices nearby: what they show, and their names behind it. */
+static void ble_search(void)
+{
+    for (uint32_t i = 0U; i < fake.near_count; i++)
+    {
+        const char *text = fake.near[i].name;
+        size_t      len  = strlen(text);
+
+        wait_us += 300000U;
+
+        if (!fake.near[i].away)
+        {
+            line("+BLESCANRST: 0,%lu,\"%s\",197,\"02010603030F18\"", (unsigned long)i, bt_address(i));
+            line("+BLESCANRESPDATA: 0,%lu,\"%s\",197,\"020A08%02X09%s\"", (unsigned long)i, bt_address(i),
+                 (unsigned)(len + 1U), ble_digits(text, len));
+
+            /* Once more, and without a name this time. */
+            line("+BLESCANRST: 0,%lu,\"%s\",197,\"02010603030F18\"", (unsigned long)i, bt_address(i));
+        }
+    }
+}
+
+static bool obey_ble_server(void)
+{
+    bool        done = true;
+    unsigned    a;
+    unsigned    b;
+    unsigned    c;
+    char        text[40];
+    uint8_t     bytes[300];
+    fake_ble_t *one;
+    int         used = 0;
+
+    if (is_all("AT+BLESREG"))
+    {
+        TEST_ASSERT_FALSE(ble_registered);
+        ble_registered = true;
+        line("+BLESREG: 0,ABCDEF50");
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BLESSAD=0,\"%32[0-9A-F]\",%u,1,4", text, &a) == 2)
+    {
+        TEST_ASSERT_TRUE(ble_registered && (a >= 30U));
+
+        /* Its numbers need not begin with 0. */
+        line("+BLESSAD: %lu,ABCDEF50,%s,1,4,0", (unsigned long)fake.ble_service_count + 3U, text);
+        ble_add_service(text);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BLESSCAD=%u,\"%32[0-9A-F]\",4,%u,%u", &a, text, &b, &c) == 4)
+    {
+        TEST_ASSERT_EQUAL_UINT32(fake.ble_service_count + 2U, a);
+        line("+BLESSCAD: %lu,ABCDEF50,%s,4,0", (unsigned long)fake.ble_ours_count, text);
+        (void)ble_add(text, b, c);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BLESSDAD=%u,\"2902\",4,%u", &a, &b) == 2)
+    {
+        TEST_ASSERT_TRUE((a < fake.ble_ours_count) && !ble_whole && (b == 3U));
+        fake.ble_ours[a].asked = 1U;
+        line("+BLESSD: 0,1802,0210,0,0");
+        ends(true);
+    }
+    else if (is_all("AT+BLEADV=0,1,1,1,0"))
+    {
+        line("+BLEADV: ABCDEF50");
+        ends(true);
+    }
+    else if (is_all("AT+BLESSSTART=0,0"))
+    {
+        for (a = 0U; a < fake.ble_ours_count; a++)
+        {
+            /* Whoever says that it tells has a place to ask for it. */
+            TEST_ASSERT_EQUAL_INT((fake.ble_ours[a].what & 0x30U) != 0U, fake.ble_ours[a].asked != 0U);
+        }
+
+        ble_count(fake.ble_ours, fake.ble_ours_count);
+        ble_whole = true;
+
+        for (a = 0U; a < fake.ble_service_count; a++)
+        {
+            line("+BLESSSTART: 0,ABCDEF50,0");
+        }
+
+        ends(true);
+    }
+    else if (is_all("AT+BLESSCAD?"))
+    {
+        for (a = 0U; a < fake.ble_ours_count; a++)
+        {
+            one = &fake.ble_ours[a];
+            line("+BLESSCAD: %u,ABCDEF50,%s,4,%lu,%lu,%lu", a, one->uuid, (unsigned long)one->what,
+                 (unsigned long)one->may, (unsigned long)one->handle);
+        }
+
+        ends(true);
+    }
+    else if (is_all("AT+BLESLSTART=0"))
+    {
+        if (ble_whole && !fake.ble_visible && (fake.ble_linked == FAKE_NEAR))
+        {
+            fake.ble_visible = true;
+            line("+BLESLSTART: 0,ABCDEF50");
+            ends(true);
+        }
+        else
+        {
+            ends(false);
+        }
+    }
+    else if ((sscanf(told, "AT+BLESNTY=%u,%n", &a, &used) == 1) || (sscanf(told, "AT+BLESIND=%u,%n", &a, &used) == 1))
+    {
+        TEST_ASSERT_TRUE(a < fake.ble_ours_count);
+        one = &fake.ble_ours[a];
+        b   = ble_text(bytes, &told[used]);
+        c   = ble_told(one, is("AT+BLESNTY") ? 1U : 2U, bytes, b) ? 0U : 1U;
+        line("+BLES%s: %u,ABCDEF50,1,%lu", is("AT+BLESNTY") ? "NTY" : "IND", c, (unsigned long)one->handle);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BLESRSP=%u,%n", &a, &used) == 1)
+    {
+        TEST_ASSERT_TRUE_MESSAGE(ble_waits, "nobody has asked");
+        ble_waits = false;
+        b         = ble_text(bytes, &told[used]);
+        line("+BLESRSP: 0,ABCDEF50,1,17");
+        ends(true);
+
+        if (a == 1U)
+        {
+            fake.ble_writes++;
+        }
+        else
+        {
+            /* What does not fit into a packet it asks for with the next one. */
+            c = fake.ble_mtu - 1U;
+            b = (b < c) ? b : c;
+            memcpy(&fake.ble_got[fake.ble_got_len], bytes, b);
+            fake.ble_got_len += b;
+
+            if (b == c)
+            {
+                ble_offset += b;
+                ble_ask();
+            }
+            else
+            {
+                fake.ble_reads++;
+            }
+        }
+    }
+    else if (sscanf(told, "AT+BLEDISCONN=%u", &a) == 1)
+    {
+        TEST_ASSERT_EQUAL_UINT32(6U, a);
+        ends(fake.ble_linked != FAKE_NEAR);
+        fake_ble_close();
+    }
+    else
+    {
+        done = false;
+    }
+
+    return done;
+}
+
+static bool obey_ble_client(void)
+{
+    bool        done = true;
+    unsigned    a;
+    unsigned    b;
+    uint8_t     bytes[300];
+    fake_ble_t *one = NULL;
+    int         used = 0;
+
+    if (sscanf(told, "AT+BLESCAN=0,%u", &a) == 1)
+    {
+        ends(fake.ble_scans != (a == 1U));
+        fake.ble_scans = (a == 1U);
+
+        if (a == 1U)
+        {
+            ble_search();
+        }
+    }
+    else if (sscanf(told, "AT+BLECCON=%u", &a) == 1)
+    {
+        TEST_ASSERT_FALSE_MESSAGE(fake.ble_scans, "it still looks for others");
+        TEST_ASSERT_TRUE(a < fake.near_count);
+        ends(true);
+        slowly();
+
+        if (!fake.near[a].shy)
+        {
+            ble_count(fake.ble_there, fake.ble_there_count);
+            fake.ble_linked = a;
+            line("+BLECCON: 6,\"%s\"", bt_address(a));
+            wait_us = 2U * fake.net_us;
+
+            if (!fake.ble_quiet)
+            {
+                line("+BLECSRCHSERV: DISCOVER COMPLETION");
+                ble_searched = coming_at[coming_in - 1U];
+            }
+        }
+    }
+    else if (sscanf(told, "AT+BLECDISC=%u", &a) == 1)
+    {
+        TEST_ASSERT_EQUAL_UINT32(6U, a);
+        ends(fake.ble_linked != FAKE_NEAR);
+        fake_ble_close();
+    }
+    else if (fake.ble_linked == FAKE_NEAR)
+    {
+        ends(false);
+    }
+    else if (is_all("AT+BLECGC?"))
+    {
+        TEST_ASSERT_TRUE_MESSAGE(fake.ble_quiet || (now >= ble_searched), "it is still looking");
+
+        /* With what each of them can in older manuals only. */
+        for (a = 0U; a < fake.ble_there_count; a++)
+        {
+            one = &fake.ble_there[a];
+
+            if (fake.firmware_old)
+            {
+                line("+BLECGC: %lu,%u,%lu,0x%s", (unsigned long)one->service, a, (unsigned long)one->what, one->uuid);
+            }
+            else
+            {
+                line("+BLECGC: %lu,%u,0x%s", (unsigned long)one->service, a, one->uuid);
+            }
+        }
+
+        ends(true);
+    }
+    else if (is_all("AT+BLECGD?"))
+    {
+        b = 0U;
+
+        for (a = 0U; a < fake.ble_there_count; a++)
+        {
+            line("+BLECGD: %u,%u,0x2901", a, b);
+            b++;
+
+            if (fake.ble_there[a].asked != 0U)
+            {
+                line("+BLECGD: %u,%u,0x2902", a, b);
+                b++;
+            }
+        }
+
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BLECRC=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE(a < fake.ble_there_count);
+        one = &fake.ble_there[a];
+        ends(!fake.ble_refuses);
+        slowly();
+
+        if (!fake.ble_refuses)
+        {
+            line("+BLECRC: %u,\"%s\"", a, ble_digits(one->value, one->len));
+        }
+    }
+    else if (sscanf(told, "AT+BLECWC=%u,%u,%n", &a, &b, &used) == 2)
+    {
+        TEST_ASSERT_TRUE(a < fake.ble_there_count);
+        one = &fake.ble_there[a];
+        TEST_ASSERT_TRUE_MESSAGE((one->what & ((b == 1U) ? 8U : 4U)) != 0U, "it cannot do that");
+        a = ble_text(bytes, &told[used]);
+
+        if (!fake.ble_refuses)
+        {
+            memcpy(one->value, bytes, a);
+            one->len = a;
+        }
+
+        ends(!fake.ble_refuses);
+    }
+    else if (sscanf(told, "AT+BLECWD=%u,%n", &a, &used) == 1)
+    {
+        for (b = 0U; (b < fake.ble_there_count) && (one == NULL); b++)
+        {
+            /* Counted as above, the first of each being another one. */
+            a  -= (fake.ble_there[b].asked != 0U) ? 2U : 1U;
+            one = (a >= 0x80000000U) ? &fake.ble_there[b] : NULL;
+        }
+
+        TEST_ASSERT_NOT_NULL(one);
+        TEST_ASSERT_TRUE_MESSAGE((one->asked != 0U) && (a == UINT32_MAX), "another descriptor");
+        TEST_ASSERT_EQUAL_UINT32(2U, ble_text(bytes, &told[used]));
+        TEST_ASSERT_EQUAL_UINT8(0U, bytes[1]);
+        one->wants = fake.ble_refuses ? 0U : bytes[0];
+        ends(!fake.ble_refuses);
+    }
+    else
+    {
+        done = false;
+    }
+
+    return done;
+}
+
+static bool obey_ble(void)
+{
+    bool     done = is("AT+BLE");
+    unsigned a;
+
+    if (!done || fake.ble_none)
+    {
+        if (done)
+        {
+            ends(false);
+        }
+    }
+    else if (is_all("AT+BLEPOWER?"))
+    {
+        line("+BLEPOWER: %d", fake.ble_on ? 1 : 0);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BLEPOWER=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE_MESSAGE((a == 1U) != fake.ble_on, "it is so already");
+        ble_power((a == 1U) && (fake.ble_address != NULL));
+
+        /* It answers once that is done. */
+        wait_us = 3000000U;
+        ends((a == 0U) || fake.ble_on);
+    }
+    else if (is_all("AT+BLEADDR?"))
+    {
+        line("+BLEADDR: %s", (fake.ble_address != NULL) ? fake.ble_address : "00:00:00:00:00:00");
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BLEADDR=\"%17[0-9A-F:]\"", ble_own) == 1)
+    {
+        TEST_ASSERT_TRUE(!fake.ble_on);
+        fake.ble_address = ble_own;
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BLEHOST=\"%63[^\"]\"", fake.ble_name) == 1)
+    {
+        ends(fake.ble_on && (strlen(fake.ble_name) <= 18U));
+    }
+    else if (is_all("AT+BLECREG"))
+    {
+        TEST_ASSERT_TRUE(fake.ble_on && !ble_registered);
+        ble_registered  = true;
+        fake.ble_client = true;
+        line("+BLECREG: 0,ABCDEF00");
+        ends(true);
+    }
+    else
+    {
+        done = fake.ble_on && (fake.ble_client ? obey_ble_client() : obey_ble_server());
+    }
+
+    return done;
+}
+#else
+/* The line that says how it went. */
+static void ble_says(const char *command, bool good)
+{
+    line("+%s: %d", command, good ? 1 : 0);
+    ends(true);
+}
+
+static bool obey_ble(void)
+{
+    bool        done = is("AT+BTGATT");
+    unsigned    a;
+    unsigned    b;
+    char        text[40];
+    fake_ble_t *one;
+    int         used = 0;
+
+    if (!done || fake.ble_none || !bt_ready())
+    {
+        if (done)
+        {
+            ends(false);
+        }
+    }
+    else if (is_all("AT+BTGATTREG=1"))
+    {
+        ble_registered = true;
+        ble_says("BTGATTREG", true);
+    }
+    else if (is_all("AT+BTGATTCREDB"))
+    {
+        ble_says("BTGATTCREDB", ble_registered);
+    }
+    else if (sscanf(told, "AT+BTGATTCRESRV=%32[0-9A-F]", text) == 1)
+    {
+        ble_add_service(text);
+        ble_says("BTGATTCRESRV", true);
+    }
+    else if (sscanf(told, "AT+BTGATTCRECHAR=%32[0-9A-F],%u,%u", text, &a, &b) == 3)
+    {
+        one = ble_add(text, a, 3U);
+        TEST_ASSERT_EQUAL_UINT32(17U, b);
+        one->handle = 10U + (3U * fake.ble_ours_count);
+        line("+BTGATTCRECHAR: 1,0X%s,%lu", text, (unsigned long)one->handle);
+        ends(true);
+    }
+    else if (is_all("AT+BTGATTCRECHARDES"))
+    {
+        TEST_ASSERT_TRUE(fake.ble_ours_count > 0U);
+        one        = &fake.ble_ours[fake.ble_ours_count - 1U];
+        one->asked = one->handle + 1U;
+        ble_says("BTGATTCRECHARDES", true);
+    }
+    else if (is_all("AT+BTGATTSRVADD"))
+    {
+        for (a = 0U; a < fake.ble_ours_count; a++)
+        {
+            /* Whoever says that it tells has a place to ask for it. */
+            TEST_ASSERT_EQUAL_INT((fake.ble_ours[a].what & 0x30U) != 0U, fake.ble_ours[a].asked != 0U);
+        }
+
+        ble_whole = true;
+        ble_says("BTGATTSRVADD", true);
+    }
+    else if (is_all("AT+BTGATTACT=1"))
+    {
+        TEST_ASSERT_TRUE(ble_whole);
+        fake.ble_visible = true;
+        (void)snprintf(fake.ble_name, sizeof(fake.ble_name), "%s", fake.bt_name);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BTGATTREADCFM=%u,%n", &a, &used) == 1)
+    {
+        TEST_ASSERT_TRUE_MESSAGE(ble_waits, "nobody has asked");
+        ble_waits        = false;
+        b                = told_len - (uint32_t)used;
+        TEST_ASSERT_TRUE((b > 0U) && (b <= 20U));
+        fake.ble_nos    += (a != 0U) ? 1U : 0U;
+        fake.ble_got_len = (a == 0U) ? b : 0U;
+        fake.ble_reads++;
+        memcpy(fake.ble_got, &told[used], b);
+        ble_says("BTGATTREADCFM", true);
+    }
+    else if (is_all("AT+BTGATTWRCFM=0"))
+    {
+        TEST_ASSERT_TRUE_MESSAGE(ble_waits, "nobody has asked");
+        ble_waits = false;
+        fake.ble_writes++;
+        ble_says("BTGATTWRCFM", true);
+    }
+    else if ((sscanf(told, "AT+BTGATTNOTIFY=%u,%n", &a, &used) == 1) ||
+             (sscanf(told, "AT+BTGATTSENDIND=%u,%n", &a, &used) == 1))
+    {
+        b   = told_len - (uint32_t)used;
+        one = ble_find(fake.ble_ours, fake.ble_ours_count, a);
+        TEST_ASSERT_TRUE(b <= 20U);
+
+        if (is("AT+BTGATTNOTIFY"))
+        {
+            line("+BTGATTNOTIFY:%d", ble_told(one, 1U, (uint8_t *)&told[used], b) ? 1 : 0);
+            ends(true);
+        }
+        else
+        {
+            ble_says("BTGATTSENDIND", ble_told(one, 2U, (uint8_t *)&told[used], b));
+        }
+    }
+    else
+    {
+        done = false;
+    }
+
+    return done;
+}
+#endif
+
 uint32_t fake_near(const char *near_name, const char *address, const char *pin)
 {
     fake_near_t *device = &fake.near[fake.near_count];
@@ -1562,6 +3098,273 @@ void fake_bt_close(void)
     wait_us = 0U;
     bt_unlink();
 }
+
+#if IS_SIM800 || IS_QUECTEL
+void fake_bt_join(uint32_t near, uint32_t what)
+{
+    wait_us = 0U;
+    TEST_ASSERT_TRUE_MESSAGE(bt_ready() && fake.bt_visible, "nobody can see it");
+
+    if (bt_place(near) == 0U)
+    {
+        bt_pair(near, true);
+    }
+
+#if IS_SIM800
+    bt_calling    = near;
+    bt_calling_as = what;
+    line("+BTCONNECTING: \"%s\",\"%s\"", bt_address(near), bt_kinds[what]);
+#else
+    TEST_ASSERT_TRUE((what != FAKE_HEADSET) && ((fake.bt_can & ((what == FAKE_PHONE) ? 8U : 16U)) != 0U));
+    bt_open(near, what);
+#endif
+}
+
+void fake_bt_leave(uint32_t what)
+{
+    wait_us = 0U;
+    bt_shut(what);
+}
+
+void fake_bt_call(uint32_t state, const char *whom)
+{
+    wait_us      = 0U;
+    fake.bt_call = state;
+    (void)snprintf(fake.bt_number, sizeof(fake.bt_number), "%s", whom);
+    bt_say_call();
+}
+
+void fake_bt_play(bool on)
+{
+    wait_us = 0U;
+    bt_sound(on);
+}
+#endif
+
+#if IS_SIM800
+void fake_bt_push(uint32_t near, const char *file_name, const char *text)
+{
+    wait_us      = 0U;
+    bt_file_from = near;
+    (void)snprintf(bt_file, sizeof(bt_file), "BtReceived\\%.60s", file_name);
+    (void)snprintf(bt_file_text, sizeof(bt_file_text), "%s", text);
+    line("+BTOPPPUSHING: \"%s\",\"%s\"", fake.near[near].name, file_name);
+}
+#endif
+
+#if !IS_SIM800
+/* The one that is connected has asked, and wants an answer. */
+static void ble_ask(void)
+{
+    ble_waits = !IS_QUECTEL;
+
+#if IS_A7670
+    line("+BLESRREQ: ABCDEF50,6,0,\"%s\",%lu,0,%lu", bt_address(fake.ble_linked),
+         (unsigned long)ble_about->handle, (unsigned long)ble_offset);
+#elif IS_SIM7600
+    line("+BTGATTREADIND: %lu,22", (unsigned long)ble_about->handle);
+#else
+    /* It answers by itself. */
+    memcpy(fake.ble_got, ble_about->value, ble_about->len);
+    fake.ble_got_len = ble_about->len;
+    fake.ble_reads++;
+    line("+QBTGATRDDATAIND: 5,%lu,%lu,\"%s\"", (unsigned long)ble_about->handle, (unsigned long)ble_about->len,
+         ble_digits(ble_about->value, ble_about->len));
+#endif
+}
+
+/* One of a list by its UUID, or the test fails. */
+static fake_ble_t *ble_named(fake_ble_t *list, uint32_t count, const char *uuid)
+{
+    fake_ble_t *one = NULL;
+
+    for (uint32_t i = 0U; (i < count) && (one == NULL); i++)
+    {
+        one = (strcmp(list[i].uuid, uuid) == 0) ? &list[i] : NULL;
+    }
+
+    TEST_ASSERT_NOT_NULL_MESSAGE(one, uuid);
+
+    return one;
+}
+
+/* The one that is connected does something with one of ours. */
+static fake_ble_t *ble_touch(const char *uuid)
+{
+    wait_us = 0U;
+    TEST_ASSERT_TRUE_MESSAGE(fake.ble_linked != FAKE_NEAR, "nobody is connected");
+    TEST_ASSERT_FALSE_MESSAGE(ble_waits, "it waits for an answer");
+
+    return ble_named(fake.ble_ours, fake.ble_ours_count, uuid);
+}
+
+fake_ble_t* fake_ble_offer(const char *uuid, uint32_t service, uint32_t what, const char *value)
+{
+    fake_ble_t *one = &fake.ble_there[fake.ble_there_count];
+
+    TEST_ASSERT_TRUE(fake.ble_there_count < FAKE_BLE);
+    memset(one, 0, sizeof(*one));
+    (void)snprintf(one->uuid, sizeof(one->uuid), "%.32s", uuid);
+    one->service = service;
+    one->what    = what;
+    one->len     = (uint32_t)strlen(value);
+    memcpy(one->value, value, one->len);
+    fake.ble_there_count++;
+
+    return one;
+}
+
+void fake_ble_connect(uint32_t near)
+{
+    wait_us = 0U;
+    TEST_ASSERT_TRUE_MESSAGE(fake.ble_visible && (fake.ble_linked == FAKE_NEAR), "nobody can see it");
+    fake.ble_visible = (IS_SIM7600 && !IS_A7670);
+    fake.ble_linked  = near;
+
+    if (IS_A7670)
+    {
+        line("+BLESCON: 1,ABCDEF50,%s,6", bt_address(near));
+        line("+BLEMTU: 6,%lu", (unsigned long)fake.ble_mtu);
+    }
+    else if (IS_SIM7600)
+    {
+        line("+BTGATTCONN: 1, %s", bt_address(near));
+    }
+    else
+    {
+        line("+QBTGATSCON: 5,\"%s\"", bt_address(near));
+
+        for (uint32_t i = 0U; i < fake.ble_ours_count; i++)
+        {
+            line("+QBTLESTATE: %lu,5,\"%s\",1,%lu", (unsigned long)i, bt_address(near),
+                 (unsigned long)fake.ble_ours[i].handle);
+        }
+
+        line("+QBTGATMTU: 5,247");
+    }
+}
+
+void fake_ble_close(void)
+{
+    uint32_t near = fake.ble_linked;
+
+    wait_us         = 0U;
+    fake.ble_linked = FAKE_NEAR;
+    ble_waits       = false;
+
+    for (uint32_t i = 0U; i < FAKE_BLE; i++)
+    {
+        fake.ble_ours[i].wants  = 0U;
+        fake.ble_there[i].wants = 0U;
+    }
+
+    if (near == FAKE_NEAR)
+    {
+        /* It has gone already. */
+    }
+    else if (IS_A7670 && fake.ble_client)
+    {
+        line("+BLEDISC: 0,\"%s\"", bt_address(near));
+    }
+    else if (IS_A7670)
+    {
+        line("+BLESCON: 0,ABCDEF50,%s,6", bt_address(near));
+    }
+    else if (IS_SIM7600)
+    {
+        line("+BTGATTCONN: 0, %s", bt_address(near));
+    }
+    else
+    {
+        line("+QBTGATSDCON: 5,\"%s\"", bt_address(near));
+
+        for (uint32_t i = 0U; !fake.ble_client && (i < fake.ble_ours_count); i++)
+        {
+            line("+QBTLESTATE: %lu,5,\"%s\",0,%lu", (unsigned long)i, bt_address(near),
+                 (unsigned long)fake.ble_ours[i].handle);
+        }
+    }
+}
+
+void fake_ble_listen(const char *uuid, uint32_t how)
+{
+    fake_ble_t *one = ble_touch(uuid);
+
+    TEST_ASSERT_TRUE_MESSAGE(one->asked != 0U, "it has nothing to tell");
+    one->wants = how;
+
+    if (IS_A7670)
+    {
+        line("+BLESCCCD: ABCDEF50,6,0,\"%s\",%lu,%lu", bt_address(fake.ble_linked), (unsigned long)one->asked,
+             (unsigned long)how);
+    }
+    else if (IS_SIM7600)
+    {
+        ble_waits = true;
+        line("+BTGATTWRIND: %lu,0%lu00", (unsigned long)one->asked, (unsigned long)how);
+    }
+    else
+    {
+        line("+QBTGATDESCDATA: 5,%lu,2,\"0%lu00\"", (unsigned long)one->asked, (unsigned long)how);
+    }
+}
+
+void fake_ble_read(const char *uuid)
+{
+    ble_about = ble_touch(uuid);
+#if IS_A7670
+    ble_offset = 0U;
+#endif
+    TEST_ASSERT_TRUE_MESSAGE((ble_about->may & 1U) != 0U, "it cannot be read");
+    fake.ble_got_len = 0U;
+    ble_ask();
+}
+
+void fake_ble_write(const char *uuid, const void *data, size_t len, bool sure)
+{
+    fake_ble_t *one = ble_touch(uuid);
+
+    TEST_ASSERT_TRUE_MESSAGE((one->may & 2U) != 0U, "it cannot be written");
+    ble_waits = !IS_QUECTEL && (sure || !IS_A7670);
+
+    if (IS_A7670)
+    {
+        line("+BLESWREQ: ABCDEF50,6,0,\"%s\",%lu,%s,%d,0,0", bt_address(fake.ble_linked), (unsigned long)one->handle,
+             ble_digits(data, len), sure ? 1 : 0);
+    }
+    else if (IS_SIM7600)
+    {
+        line("+BTGATTWRIND: %lu,%s", (unsigned long)one->handle, ble_digits(data, len));
+    }
+    else
+    {
+        memcpy(one->value, data, len);
+        one->len = (uint32_t)len;
+        fake.ble_writes++;
+        line("+QBTLEVALDATA: %u,\"%s\",%u,\"%s\"", (unsigned)(one - fake.ble_ours), bt_address(fake.ble_linked),
+             (unsigned)len, ble_digits(data, len));
+    }
+}
+
+void fake_ble_tell(const char *uuid, const void *data, size_t len)
+{
+    fake_ble_t *one = ble_named(fake.ble_there, fake.ble_there_count, uuid);
+
+    wait_us = 0U;
+    TEST_ASSERT_TRUE_MESSAGE(one->wants != 0U, "nobody has asked for it");
+
+    if (IS_A7670)
+    {
+        line("+BLEC%s: 6,%u,\"%s\"", (one->wants == 1U) ? "NTY" : "IND", (unsigned)(one - fake.ble_there),
+             ble_digits(data, len));
+    }
+    else
+    {
+        line("+QBTGAT%s: %lu,%u,\"%s\"", (one->wants == 1U) ? "NOD" : "IND", (unsigned long)one->handle,
+             (unsigned)len, ble_digits(data, len));
+    }
+}
+#endif
 
 #if (CELL_MODULE == CELL_MODULE_SIM800)
 static bool obey_module(void)
@@ -1787,7 +3590,7 @@ static bool obey_module(void)
         ends(true);
         line("+SSLSETCERT: %d", ((file != NULL) && (memcmp(file->data, "-----BEGIN", 10U) == 0)) ? 0 : 1);
     }
-    else if (sscanf(told, "AT+FSDEL=C:\\User\\%63s", text) == 1)
+    else if (sscanf(told, "AT+FSDEL=C:\\User\\%63[^\r]", text) == 1)
     {
         ends(file_delete(text));
     }
@@ -1801,7 +3604,7 @@ static bool obey_module(void)
         say("\r\n>");
         want(a, file_given);
     }
-    else if (sscanf(told, "AT+FSFLSIZE=C:\\User\\%63s", text) == 1)
+    else if (sscanf(told, "AT+FSFLSIZE=C:\\User\\%63[^\r]", text) == 1)
     {
         file = fake_file(text, false);
 
@@ -2557,7 +4360,7 @@ static void obey(void)
     {
         /* Not a word. */
     }
-    else if (!obey_all() && !obey_bt() && !obey_module())
+    else if (!obey_all() && !obey_bt() && !obey_ble() && !obey_module())
     {
         fake.unknown++;
         (void)printf("the module does not know: %s\n", told);
@@ -3004,7 +4807,16 @@ void fake_begin(void)
     fake.net_us  = 50000U;
     fake.pin_on  = (CELL_POWER == CELL_POWER_SWITCH);
 
-    fake.bt_linked = FAKE_NEAR;
+    fake.ble_linked  = FAKE_NEAR;
+    fake.ble_mtu     = 23U;
+    fake.ble_address = "C1:02:03:04:05:06";
+    ble_power(false);
+
+    fake.bt_lists = 1U;
+    fake.bt_call  = FAKE_NO_CALL;
+    fake.bt_loud  = 64U;
+    bt_alone();
+
     bt_ready_at    = 0U;
     bt_asking      = FAKE_NEAR;
     bt_calling     = FAKE_NEAR;

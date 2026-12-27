@@ -134,6 +134,38 @@ static void calls_for_on(cell_err_t expected)
     ASSERT_ERR((expected == CELL_ERR_OFF) ? CELL_ERR_CLOSED : expected,
                cell_bt_receive(text, sizeof(text), &came, 0U));
 #endif
+#if (CELL_USE_BT_PHONE != 0)
+    ASSERT_ERR(expected, cell_bt_phone_connect("00:1A:7D:DA:71:11", NULL));
+    ASSERT_ERR(expected, cell_bt_phone_disconnect());
+    ASSERT_ERR(expected, cell_bt_phone_dial("+10000000000"));
+    ASSERT_ERR(expected, cell_bt_phone_answer());
+    ASSERT_ERR(expected, cell_bt_phone_end());
+    ASSERT_ERR(expected, cell_bt_phone_keys("1"));
+    ASSERT_ERR(expected, cell_bt_phone_volume(50U));
+    ASSERT_ERR(expected, cell_bt_headset_connect("00:1A:7D:DA:71:11", NULL));
+    ASSERT_ERR(expected, cell_bt_headset_disconnect());
+#endif
+#if (CELL_USE_BT_MUSIC != 0)
+    ASSERT_ERR(expected, cell_bt_music_connect("00:1A:7D:DA:71:11", NULL));
+    ASSERT_ERR(expected, cell_bt_music_disconnect());
+    ASSERT_ERR(expected, cell_bt_music_control(CELL_BT_MUSIC_PLAY));
+#endif
+#if (CELL_USE_BT_FILE != 0)
+    ASSERT_ERR(expected, cell_bt_file_send("00:1A:7D:DA:71:11", NULL, "a.txt"));
+#endif
+#if (CELL_USE_BLE != 0)
+    static const cell_ble_row_t services[] = {{"180F", CELL_BLE_SERVICE}, {"2A19", CELL_BLE_READ}, {NULL, 0U}};
+    cell_bt_device_t            seen;
+    uint8_t                     count;
+    uint16_t                    read;
+
+    ASSERT_ERR(expected, cell_ble_on("My device", NULL));
+    ASSERT_ERR(expected, cell_ble_scan(&seen, 1U, &count));
+    ASSERT_ERR(expected, cell_ble_connect("00:1A:7D:DA:71:11", services));
+    ASSERT_ERR(expected, cell_ble_disconnect());
+    ASSERT_ERR(expected, cell_ble_write("2A19", "a", 1U));
+    ASSERT_ERR(expected, cell_ble_read("2A19", text, sizeof(text), &read));
+#endif
 }
 
 static void every_call(cell_err_t expected)
@@ -141,6 +173,9 @@ static void every_call(cell_err_t expected)
     calls_for_on(expected);
 #if (CELL_USE_BT != 0)
     ASSERT_ERR(expected, cell_bt_off());
+#endif
+#if (CELL_USE_BLE != 0)
+    ASSERT_ERR(expected, cell_ble_off());
 #endif
     ASSERT_ERR(expected, cell_on(NULL));
     ASSERT_ERR(expected, cell_off());

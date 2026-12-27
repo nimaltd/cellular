@@ -55,8 +55,8 @@ function(cell_suite name)
 endfunction()
 
 # The first line is the guard of cell_config.h, so that file is skipped and the settings
-# are those of the build. CELL_USE_UDP and CELL_USE_BT are left out where nothing is on, as
-# they are in a cell_config.h from before there were any.
+# are those of the build. CELL_USE_UDP and all of Bluetooth are left out where nothing is on,
+# as they are in a cell_config.h from before there were any.
 function(cell_suite_with name module power auto rtos use mqtt_size)
     cell_suite(${name}
         CELL_CONFIG_H
@@ -76,9 +76,14 @@ function(cell_suite_with name module power auto rtos use mqtt_size)
         CELL_USE_FILE=${use}
         CELL_USE_AUDIO=${use}
         $<${use}:CELL_USE_BT=1>
+        $<${use}:CELL_USE_BT_PHONE=1>
+        $<${use}:CELL_USE_BT_MUSIC=1>
+        $<${use}:CELL_USE_BT_FILE=1>
+        $<${use}:CELL_USE_BLE=1>
         CELL_SMS_SIZE=512U
         CELL_MQTT_SIZE=${mqtt_size}
-        OSAL_RTOS=OSAL_RTOS_${rtos})
+        OSAL_RTOS=OSAL_RTOS_${rtos}
+        ${ARGN})
 endfunction()
 
 # The settings users get first.
@@ -93,3 +98,10 @@ endforeach()
 
 # The least room, where an MQTT message comes in many pieces.
 cell_suite_with(small_mqtt QUECTEL SELF 0 NONE 1 64U)
+
+# The longest values and many of them, which are the longest commands too.
+foreach(module A7670 QUECTEL)
+    string(TOLOWER ${module} name)
+    cell_suite_with(${name}_long ${module} SELF 1 NONE 1 512U
+        CELL_BLE_VALUE=244U CELL_BLE_COUNT=20U CELL_BLE_SIZE=600U)
+endforeach()

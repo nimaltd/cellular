@@ -39,7 +39,10 @@ version 5".
 - MQTT with a will, a kept session and qos 1, and messages longer than the memory.
 - Files in the module, a recorder and a player, for the microphone and for a call.
 - Bluetooth, for the modules that have it: a phone or a PC connects to your device, or your
-  device to another, and they talk as over a serial port.
+  device to another, and they talk as over a serial port. Yours can also be the hands-free
+  set of a phone, play and control its music, give its own calls to a headset, and send and
+  get files.
+- Bluetooth Low Energy, with services of your own or those of a device nearby.
 - `cell_command()` for whatever else your module can do.
 - Unit tests, with CI on every commit.
 - `libnima.yml`, so [libNIMA](https://github.com/nimaltd/libNIMA) can install it.
