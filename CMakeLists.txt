@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 # For a CMake project that does not use libnima. In your CMakeLists.txt:
 #
 #   add_subdirectory(osal)
-#   add_subdirectory(atc)
+#   add_subdirectory(at-command)
 #   add_subdirectory(cellular)
 #   target_link_libraries(${CMAKE_PROJECT_NAME} nimaltd::cell)
 #
@@ -32,6 +32,6 @@ target_include_directories(cell_lib INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(cell_lib INTERFACE c_std_11)
 
 # The commands go through atc, and the waits and the mutex through osal. Add them to
-# the build as well, with add_subdirectory(atc) and add_subdirectory(osal), before or
+# the build as well, with add_subdirectory(at-command) and add_subdirectory(osal), before or
 # after this one.
 target_link_libraries(cell_lib INTERFACE nimaltd::atc nimaltd::osal)

@@ -12,11 +12,11 @@ endif()
 
 # The commands go through the real atc: the one beside this repository, or else
 # the one on GitHub.
-set(ATC ${CMAKE_CURRENT_SOURCE_DIR}/../../atc)
+set(ATC ${CMAKE_CURRENT_SOURCE_DIR}/../../at-command)
 if(NOT EXISTS ${ATC}/src/atc.c)
     include(FetchContent)
-    FetchContent_Declare(atc GIT_REPOSITORY https://github.com/nimaltd/atc GIT_TAG main GIT_SHALLOW TRUE
-        SOURCE_SUBDIR none)
+    FetchContent_Declare(atc GIT_REPOSITORY https://github.com/nimaltd/at-command GIT_TAG main
+        GIT_SHALLOW TRUE SOURCE_SUBDIR none)
     FetchContent_MakeAvailable(atc)
     set(ATC ${atc_SOURCE_DIR})
 endif()

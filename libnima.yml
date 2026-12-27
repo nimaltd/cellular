@@ -28,7 +28,9 @@ provides: []
 requires:
   libnima: 1.5.0       # the oldest libNIMA that reads this file
   libraries:
-    - nimaltd/atc >= 5.0.0    # the AT commands
+    - source: nimaltd/at-command  # the AT commands
+      name: atc                   # the library is atc, its repository at-command
+      minimum: 5.0.0
     - nimaltd/osal >= 1.1.0   # the mutex and the waits, bare metal or RTOS
   peripherals:
     - type: uart

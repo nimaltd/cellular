@@ -66,7 +66,7 @@ Then, from the root of your STM32 project:
 libnima nimaltd/cellular
 ```
 
-The library sends its commands through [atc](https://github.com/nimaltd/atc), and waits and locks through [osal](https://github.com/nimaltd/osal). libNIMA puts both in first, and asks for their folders like any library. If another library already brought one of them into your project, that copy is kept.
+The library sends its commands through [atc](https://github.com/nimaltd/at-command), and waits and locks through [osal](https://github.com/nimaltd/osal). libNIMA puts both in first, and asks for their folders like any library. If another library already brought one of them into your project, that copy is kept.
 
 ### From a downloaded zip
 
@@ -91,7 +91,7 @@ libnima nimaltd/cellular --ref ea7d2b8
 ### Or copy the files in by hand
 
 1. Copy every header of `src` into your project's `Core/Inc`, and every `.c` file of it into `Core/Src`
-2. Copy `atc.h`, `atc_version.h` and `atc.c` of [atc](https://github.com/nimaltd/atc) there too
+2. Copy `atc.h`, `atc_version.h` and `atc.c` of [atc](https://github.com/nimaltd/at-command) there too
 3. Copy every header in the `src` folder of [osal](https://github.com/nimaltd/osal) into `Core/Inc`
 
 ### Or add the whole repository to a CMake build
@@ -100,7 +100,7 @@ If you keep this repository as a submodule rather than installing it:
 
 ```cmake
 add_subdirectory(osal)
-add_subdirectory(atc)
+add_subdirectory(at-command)
 add_subdirectory(cellular)     # links the other two for you
 target_link_libraries(${CMAKE_PROJECT_NAME} nimaltd::cell)
 ```
@@ -117,7 +117,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME} nimaltd::cell)
 - **RX** pin: **Pull-up**, so a module that is off sends no noise
 - For a pin that turns the module on: **GPIO_Output** with the User Label **CELL_PWR**, and as its **output level** the one that does nothing
 
-No DMA channel left? It works without one, with an interrupt for each byte. [atc's README](https://github.com/nimaltd/atc#-cubemx) says what that asks for, and what to look after on an F7 or H7 with its data cache on.
+No DMA channel left? It works without one, with an interrupt for each byte. [atc's README](https://github.com/nimaltd/at-command#-cubemx) says what that asks for, and what to look after on an F7 or H7 with its data cache on.
 
 In `main()`, `MX_DMA_Init()` has to come before the UART's init. You set the order in **Project Manager**, **Advanced Settings**.
 
@@ -701,7 +701,7 @@ cell_ussd("*100#", text, sizeof(text));
 cell_command("AT+CLVL?", "OK", text, sizeof(text), 1000);
 ```
 
-A menu is answered the same way: `cell_ussd("2", ...)`. `cell_command()` works as `atc_command()` does, and [atc's README](https://github.com/nimaltd/atc#what-to-expect) says what to expect. Leave alone with it what the library has set: `AT+CREG`, `AT+CMGF`, `AT+CNMI`, `ATE`, and the internet.
+A menu is answered the same way: `cell_ussd("2", ...)`. `cell_command()` works as `atc_command()` does, and [atc's README](https://github.com/nimaltd/at-command#what-to-expect) says what to expect. Leave alone with it what the library has set: `AT+CREG`, `AT+CMGF`, `AT+CNMI`, `ATE`, and the internet.
 
 ### See what goes on
 
@@ -854,7 +854,7 @@ ctest --test-dir test/build --output-on-failure
 
 ## ⬆️ Coming from version 5
 
-gsm_v5 is kept as the release [5.1.7](https://github.com/nimaltd/cellular/releases/tag/5.1.7), for a project that stays on it. That one is for the SIM800 on the LL driver, and needs [atc 3.0.3](https://github.com/nimaltd/atc/releases/tag/3.0.3). This one is on the HAL, and every name is new:
+gsm_v5 is kept as the release [5.1.7](https://github.com/nimaltd/cellular/releases/tag/5.1.7), for a project that stays on it. That one is for the SIM800 on the LL driver, and needs [atc 3.0.3](https://github.com/nimaltd/at-command/releases/tag/3.0.3). This one is on the HAL, and every name is new:
 
 | Was | Is now |
 |---|---|

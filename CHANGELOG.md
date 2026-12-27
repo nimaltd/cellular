@@ -20,8 +20,8 @@ version 5".
 - Messages are sent and received in UTF-8. Nobody chooses a character set.
 - HTTP, FTP and MQTT are the library's own, on top of TCP, so they work the same on
   every module.
-- The commands go through [atc](https://github.com/nimaltd/atc), and the waits and
-  the mutex through [osal](https://github.com/nimaltd/osal), for bare metal, FreeRTOS
+- The commands go through [atc](https://github.com/nimaltd/at-command), and the waits
+  and the mutex through [osal](https://github.com/nimaltd/osal), for bare metal, FreeRTOS
   and ThreadX.
 - The licence is Apache 2.0.
 

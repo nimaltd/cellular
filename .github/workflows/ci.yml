@@ -30,7 +30,7 @@ jobs:
       - name: Fetch atc
         uses: actions/checkout@v7
         with:
-          repository: nimaltd/atc
+          repository: nimaltd/at-command
           path: atc
 
       - name: Fetch osal
