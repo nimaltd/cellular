@@ -92,7 +92,6 @@ static bool       cell_has_network(const char *name, bool *roaming);
 static void       cell_tell(void);
 static cell_err_t cell_talk(const void *data, uint16_t len, const char *expect, uint32_t timeout_ms,
                             const char *format, va_list args);
-static const char *cell_value(const char *line, uint32_t index);
 static uint32_t   cell_digit(char c);
 static uint8_t    cell_two(const char *text);
 static bool       cell_ussd_open(const char *answer);
@@ -853,6 +852,33 @@ const char *cell_find(const char *name)
 
 /*****************************************************************************************************/
 /**
+ * @brief Find a value in a line: behind the name and its colon, between commas.
+ *
+ * @param[in] line   The line.
+ * @param[in] index  Which value, 0 for the first.
+ * @return Where it begins, or an empty text when there is none.
+ */
+const char *cell_value(const char *line, uint32_t index)
+{
+    const char *next = &line[strcspn(line, ":\n")];
+    uint32_t   left  = index;
+
+    /* A line without a name, as AT+CGMM has, is a value itself. */
+    next = (*next == ':') ? &next[1] : line;
+
+    while ((left > 0U) && (*next != '\0') && (*next != '\n'))
+    {
+        left -= (*next == ',') ? 1U : 0U;
+        next++;
+    }
+
+    next += strspn(next, " ");
+
+    return next;
+}
+
+/*****************************************************************************************************/
+/**
  * @brief Read a number out of a line.
  *
  * @param[in] line   A line, such as +CREG: 1,5
@@ -1465,6 +1491,15 @@ static cell_err_t cell_go_online(void)
     cell.data.online    = (err == CELL_ERR_NONE);
     cell.priv.net_tried = HAL_GetTick();
 
+#if (CELL_USE_TCP != 0)
+    if (cell.data.online && (cell.priv.listen != 0U))
+    {
+        /* Clients can come again. At once, as a SIM800 does so before its first connection only. When it
+           fails, cell_tcp_accept() tries again. */
+        (void)cell_tcp_serve();
+    }
+#endif
+
     return err;
 }
 
@@ -1756,33 +1791,6 @@ static cell_err_t cell_talk(const void *data, uint16_t len, const char *expect, 
     }
 
     return err;
-}
-
-/*****************************************************************************************************/
-/**
- * @brief Find a value in a line: behind the name and its colon, between commas.
- *
- * @param[in] line   The line.
- * @param[in] index  Which value, 0 for the first.
- * @return Where it begins, or an empty text when there is none.
- */
-static const char *cell_value(const char *line, uint32_t index)
-{
-    const char *next = &line[strcspn(line, ":\n")];
-    uint32_t   left  = index;
-
-    /* A line without a name, as AT+CGMM has, is a value itself. */
-    next = (*next == ':') ? &next[1] : line;
-
-    while ((left > 0U) && (*next != '\0') && (*next != '\n'))
-    {
-        left -= (*next == ',') ? 1U : 0U;
-        next++;
-    }
-
-    next += strspn(next, " ");
-
-    return next;
 }
 
 /*****************************************************************************************************/

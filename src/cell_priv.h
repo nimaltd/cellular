@@ -57,6 +57,15 @@
 /* The most bytes one command of any module sends or gets. */
 #define CELL_TCP_PIECE          1460U
 
+/* Encrypted connections of a module that counts them apart have this and their number. */
+#define CELL_TCP_TLS            100U
+
+/* A connection whose number the module has given to another one meanwhile. */
+#define CELL_TCP_GONE           99U
+
+/* ,"255.255.255.255",65535 */
+#define CELL_PEER_SIZE          25U
+
 /* The longest file that goes into the module's memory at once. */
 #define CELL_FILE_MAX           10240U
 
@@ -207,6 +216,12 @@ bool cell_plain(const char *text);
  * @brief Find a line of the last answer by its beginning.
  */
 const char *cell_find(const char *name);
+
+/*****************************************************************************************************/
+/**
+ * @brief Find a value in a line: behind the name and its colon, between commas.
+ */
+const char *cell_value(const char *line, uint32_t index);
 
 /*****************************************************************************************************/
 /**
@@ -371,9 +386,27 @@ void cell_tcp_mark(int32_t session, bool closed);
 
 /*****************************************************************************************************/
 /**
+ * @brief A client has connected.
+ */
+void cell_tcp_came(int32_t number, const char *address);
+
+/*****************************************************************************************************/
+/**
+ * @brief Read who it is, address and port.
+ */
+void cell_tcp_caller(cell_caller_t *caller, const char *text);
+
+/*****************************************************************************************************/
+/**
  * @brief Take every connection for closed.
  */
 void cell_tcp_drop(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Let clients come, when the user wants them and the module does not know it.
+ */
+cell_err_t cell_tcp_serve(void);
 #endif
 
 #if (CELL_USE_HTTP != 0) || (CELL_USE_FTP != 0) || (CELL_USE_MQTT != 0)
@@ -477,7 +510,7 @@ cell_err_t cell_module_time_sync(const char *server);
 #if (CELL_USE_TCP != 0)
 /*****************************************************************************************************/
 /**
- * @brief Connect.
+ * @brief Connect. Without a host, get ready for packets from anybody at that port of ours.
  */
 cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, bool tls);
 
@@ -485,7 +518,7 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
 /**
  * @brief Send up to CELL_TCP_PIECE bytes, and say how many went. 0 while the module is full.
  */
-cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len);
+cell_err_t cell_module_tcp_send(uint8_t id, const cell_peer_t *to, const void *data, uint16_t *len);
 
 /*****************************************************************************************************/
 /**
@@ -498,6 +531,12 @@ cell_err_t cell_module_tcp_receive(uint8_t id, uint16_t size);
  * @brief Close.
  */
 cell_err_t cell_module_tcp_close(uint8_t id);
+
+/*****************************************************************************************************/
+/**
+ * @brief Let clients connect to a port, 0 to stop.
+ */
+cell_err_t cell_module_tcp_listen(uint16_t port);
 
 /*****************************************************************************************************/
 /**

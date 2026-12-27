@@ -19,6 +19,7 @@ You name your module in one line of a configuration file, and the same calls wor
 - [Calls](#calls): dial, answer, end, send keys, and hear the keys pressed at the other end
 - [HTTP](#http), [MQTT](#mqtt) and [FTP](#ftp) that are the library's own, so they work the same on every module, with content of any length
 - [TCP](#tcp-and-tls) and [UDP](#udp), up to six connections at a time, and TLS on every module
+- [Being a server](#being-a-server): clients connect to your device over TCP, and anybody can send it packets over UDP
 - [Files](#files-and-sound) in the module's memory, a recorder and a player, for the microphone and for a call
 - The time from the network or from a time server, codes such as `*100#`, and `cell_command()` for whatever else your module can do
 - What you do not need is switched off, and takes no flash and no RAM
@@ -269,15 +270,15 @@ All of them are in `cell_config.h`, and the compiler stops at one that does not 
 
 ### What it takes
 
-With everything on, a SIM800 takes 19.2 KB of flash and 2.9 KB of RAM on a Cortex-M4 with `-Os`, and the others about the same. atc's 3.6 KB, your array and the C library's `snprintf()` come on top. What each part has in it:
+With everything on, a SIM800 takes 21.0 KB of flash and 3.0 KB of RAM on a Cortex-M4 with `-Os`, and the others about the same. atc's 3.6 KB, your array and the C library's `snprintf()` come on top. What each part has in it:
 
 | Part | Flash | RAM |
 |---|---|---|
 | The module, the network, the internet | 5.5 KB | 850 bytes |
 | SMS | 3.6 KB | 1 KB, half of it `CELL_SMS_SIZE` |
 | Calls | 1.1 KB | 44 bytes |
-| TCP and TLS | 1.9 KB | 76 bytes |
-| UDP | 0.1 KB, and 0.4 KB with a SIM7600 or A7670 | None, and 150 bytes with those |
+| TCP and TLS | 3.2 to 3.8 KB, 1.2 KB of it for being a server | 130 to 170 bytes |
+| UDP | 0.5 to 0.7 KB | None, and 150 bytes with a SIM7600 or A7670 |
 | HTTP | 1.9 KB | 140 bytes |
 | FTP | 1.5 KB | 200 bytes |
 | MQTT | 2.4 KB | 580 bytes, most of it `CELL_MQTT_SIZE` |
@@ -298,6 +299,8 @@ All of it is made after the makers' manuals. Where they differ, so does what you
 | | SIM800 | SIM7600 | A7670 | Quectel |
 |---|---|---|---|---|
 | TLS connections at a time | 6, if its firmware has TLS | 2 | 2 | 6 |
+| Being a server | Begin before any other connection. It does not say which port a client comes from | Yes | Yes | Yes |
+| Who sent a packet to [a port of yours](#being-a-server) | Yes | Not said | Not said | Yes |
 | Records | `.wav`, `.amr` | `.wav` | `.wav`, and the manual knows one name only: `recording.wav` | `.wav`, `.amr` |
 | Keys from the other end of a call | Yes, not while it records | Yes, though its manual does not tell of it | The same | Yes |
 
@@ -582,6 +585,65 @@ It is for short messages that may get lost, such as CoAP or a server of your own
 - A module keeps what comes until you ask, and a SIMCom one keeps bytes, not packets. Two packets that both wait there can come as one piece: 20 bytes and 30 bytes as 50. Ask often enough that only one waits, or begin each packet with its length
 - Nothing is encrypted, and a packet can come from somebody else than your server. Check what you get
 
+### Being a server
+
+The other way round: others connect to your device. This one gives back whatever a client sends:
+
+```c
+void serve(void)
+{
+    cell_peer_t from;
+    char        text[64];
+    uint16_t    len;
+    uint8_t     id;
+
+    /* 0 does not wait. With a time it waits so long for somebody. */
+    if (cell_tcp_accept(&id, &from, 0) == CELL_ERR_NONE)
+    {
+        /* from.address is "203.0.113.7", and id a connection like those you open yourself. */
+        if (cell_tcp_receive(id, text, sizeof(text), &len, 5000) == CELL_ERR_NONE)
+        {
+            cell_tcp_send(id, text, len);
+        }
+
+        cell_tcp_close(id);
+    }
+}
+```
+
+Call `cell_tcp_listen(5000)` once after `cell_net_open()`, and `serve()` in your loop. `cell_tcp_listen(0)` ends it. Close the clients you have before that, as a SIM7600 and an A7670 do not end it otherwise.
+
+**With most SIM cards nobody can reach your device.** The network gives it an address of its own, and keeps everybody outside away from it. Look at `cell.data.address`: one that begins with `10.`, `100.64.` to `100.127.`, `172.16.` to `172.31.` or `192.168.` is such an address. Ask your operator for a SIM card with a public or fixed address, or for a private APN that your computers are in too. Without one, let the device connect to a server of yours, over TCP or [MQTT](#mqtt). That works with every SIM card.
+
+- With a public address anybody can come, and somebody will. Find out who it is before you do what they say. Nothing is encrypted here, on any of these modules
+- One port at a time. A client takes one of the six connections, and one that finds them all in use waits until you close one: `cell_tcp_accept()` returns `CELL_ERR_BUSY` meanwhile
+- What a client sends before you take it is not lost, also when it has gone again by then
+- After the internet was gone, clients can come again by themselves. The ones you had are over
+- A SIM800 begins only while no connection is open, so call `cell_tcp_listen()` before HTTP, MQTT and the rest. It returns `CELL_ERR_ERROR` otherwise. Its `from.port` is always 0
+
+Packets work the same way, over UDP. After `cell_udp_listen(&id, 5683)` anybody can send to port 5683:
+
+```c
+void answer(uint8_t id)
+{
+    cell_peer_t from;
+    uint8_t     packet[128];
+    uint16_t    len;
+
+    if (cell_udp_receive_from(id, &from, packet, sizeof(packet), &len, 0) == CELL_ERR_NONE)
+    {
+        /* Back to whoever sent it. */
+        cell_udp_send_to(id, &from, packet, len);
+    }
+}
+```
+
+- `cell_udp_send_to()` sends to anybody, not only to those who wrote first. It wants an address, not a name
+- A SIM7600 and an A7670 do not say who sent a packet: `from.address` is empty, and `cell_udp_send_to()` returns `CELL_ERR_INVALID` for it. When you need to know, let the sender write its address into the packet, or use TCP
+- On a SIM7600 and an A7670 the ports 50000 to 50005 are for `cell_udp_open()`. Take another one
+- A Quectel gives a packet as a whole. What has no room in your array is lost
+- After the internet was gone it returns `CELL_ERR_CLOSED`, like any other connection. Close it, and call `cell_udp_listen()` again
+
 ### Files and sound
 
 A module has some memory for files, and they stay there without power:
@@ -707,10 +769,15 @@ Start the RTOS first, and call every function from a thread, `cell_init()` inclu
 | `cell_err_t cell_tcp_open(uint8_t *id, const char *host, uint16_t port, bool tls)`, `cell_err_t cell_tcp_close(uint8_t id)` | A connection |
 | `cell_err_t cell_tcp_send(uint8_t id, const void *data, size_t len)` | Send bytes |
 | `cell_err_t cell_tcp_receive(uint8_t id, void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms)` | Get what came |
+| `cell_err_t cell_tcp_listen(uint16_t port)` | [Let clients connect](#being-a-server) to a port, `0` to stop |
+| `cell_err_t cell_tcp_accept(uint8_t *id, cell_peer_t *from, uint32_t timeout_ms)` | Take the next one, or wait for it. `from` says who it is, or is `NULL` |
 | `cell_err_t cell_tls_trust(const char *certificate)` | Whose servers to trust. `NULL` for anybody's |
 | `cell_err_t cell_udp_open(uint8_t *id, const char *host, uint16_t port)`, `cell_err_t cell_udp_close(uint8_t id)` | Packets to and from a server |
 | `cell_err_t cell_udp_send(uint8_t id, const void *data, uint16_t len)` | Send one, 1 to 1460 bytes |
 | `cell_err_t cell_udp_receive(uint8_t id, void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms)` | Get one |
+| `cell_err_t cell_udp_listen(uint8_t *id, uint16_t port)` | [Packets from anybody](#being-a-server), at a port of yours |
+| `cell_err_t cell_udp_send_to(uint8_t id, const cell_peer_t *to, const void *data, uint16_t len)` | Send one to somebody |
+| `cell_err_t cell_udp_receive_from(uint8_t id, cell_peer_t *from, void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms)` | Get one, and see who sent it |
 | `cell_err_t cell_http_get(const char *url, char *answer, size_t size, uint16_t *status)` | Get a page |
 | `cell_err_t cell_http_post(const char *url, const char *type, const void *content, size_t len, char *answer, size_t size, uint16_t *status)` | Send something to one |
 | `cell_err_t cell_http_open(const char *method, const char *url, const char *headers, const void *content, size_t len, cell_http_t *answer)`, `cell_err_t cell_http_read(void *data, uint16_t size, uint16_t *len)`, `cell_err_t cell_http_close(void)` | The same in pieces, with any method and headers |
@@ -846,6 +913,8 @@ Begin with [`atc_trace_cb()`](#see-what-goes-on): it shows whether the module sa
 **`CELL_ERR_ERROR` from `cell_net_open()`.** The APN is another one. Your operator's page has it, and so has a phone with the same card.
 
 **HTTPS or TLS fails, and plain connections work.** `CELL_ERR_UNSUPPORTED` is a SIM800 with an older firmware. Else the server may want a newer TLS than the module knows, or the certificate you gave `cell_tls_trust()` is not the authority's.
+
+**Nobody gets through to `cell_tcp_listen()`.** The SIM card has no public address, [as most have none](#being-a-server). When it has one, the operator may still close some ports.
 
 **`CELL_ERR_LOST` now and then.** The loop stays away for longer than the memory lasts, 44 ms with 1024 bytes at 115200 baud. A larger array, or `cell_process()` more often.
 

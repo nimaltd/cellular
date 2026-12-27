@@ -33,8 +33,7 @@
  * ****************************************************************************************************
 */
 
-/* Encrypted connections have numbers of their own, 0 and 1. With this in front they are not mixed up. */
-#define CELL_SIM7600_TLS        100U
+/* Encrypted connections have numbers of their own, 0 and 1. */
 #define CELL_SIM7600_TLS_COUNT  2U
 
 /* The file of cell_tls_trust(). */
@@ -43,9 +42,6 @@
 /* The first of the ports the packets of UDP leave from. Each connection needs its own, and the module
    picks none. */
 #define CELL_SIM7600_UDP_PORT   50000U
-
-/* Room for ,"255.255.255.255",65535 and its end. */
-#define CELL_SIM7600_PEER_SIZE  25U
 
 /* An OK that comes after the end of a command on some firmware. */
 #define CELL_SIM7600_LATE_MS    100U
@@ -58,7 +54,7 @@
 
 #if (CELL_USE_UDP != 0)
 /* Where the packets of each connection go, as AT+CIPSEND wants it every time. */
-static char cell_sim7600_peer[CELL_TCP_COUNT][CELL_SIM7600_PEER_SIZE];
+static char cell_sim7600_peer[CELL_TCP_COUNT][CELL_PEER_SIZE];
 #endif
 
 /*
@@ -75,6 +71,7 @@ static cell_err_t cell_sim7600_tls_open(uint8_t id, const char *host, uint16_t p
 static bool       cell_sim7600_tls_used(uint8_t session);
 static void       cell_sim7600_on_bytes(atc_t *handle, const atc_message_t *message);
 static void       cell_sim7600_on_closed(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_client(atc_t *handle, const atc_message_t *message);
 static void       cell_sim7600_on_tls_bytes(atc_t *handle, const atc_message_t *message);
 static void       cell_sim7600_on_tls_closed(atc_t *handle, const atc_message_t *message);
 #endif
@@ -104,6 +101,7 @@ const atc_event_t cell_module_events[] =
     {"+CIPRXGET: 1,<id>", cell_sim7600_on_bytes},
     {"+CIPRXGET: 2,<id>,<len>,<rest>", cell_on_data},
     {"+IPCLOSE:", cell_sim7600_on_closed},
+    {"+CLIENT:", cell_sim7600_on_client},
     {"+CCHEVENT:", cell_sim7600_on_tls_bytes},
     {"+CCHRECV: DATA,<id>,<len>", cell_on_data},
     {"+CCH_PEER_CLOSED:", cell_sim7600_on_tls_closed},
@@ -244,8 +242,8 @@ cell_err_t cell_module_time_sync(const char *server)
  * @brief Connect.
  *
  * @param[in] id    The connection.
- * @param[in] host  The server.
- * @param[in] port  Its port.
+ * @param[in] host  The server, NULL for packets from anybody.
+ * @param[in] port  Its port, or ours.
  * @param[in] tls   true for an encrypted one. There can be two of them.
  * @return CELL_ERR_NONE, CELL_ERR_REFUSED when the server is not there, or another CELL_ERR_ value.
  */
@@ -265,9 +263,8 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
 #endif
     else
     {
-        cell.priv.tcp[id].session = id;
-
-        err = cell_send("+CIPOPEN:", CELL_CONNECT_MS, "AT+CIPOPEN=%u,\"TCP\",\"%s\",%u", id, host, port);
+        err = cell_send("+CIPOPEN:", CELL_CONNECT_MS, "AT+CIPOPEN=%u,\"TCP\",\"%s\",%u",
+                        cell.priv.tcp[id].session, host, port);
         err = cell_reason(err, "+CIPOPEN:", 1U);
     }
 
@@ -279,11 +276,12 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
  * @brief Send up to CELL_TCP_PIECE bytes.
  *
  * @param[in]     id    The connection.
+ * @param[in]     to    Who gets them, NULL for the server it was opened for.
  * @param[in]     data  The bytes.
  * @param[in,out] len   How many, then how many went. 0 while the module is full.
  * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
  */
-cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len)
+cell_err_t cell_module_tcp_send(uint8_t id, const cell_peer_t *to, const void *data, uint16_t *len)
 {
     uint8_t    session = cell.priv.tcp[id].session;
     const char *peer   = "";
@@ -291,13 +289,21 @@ cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len)
     int32_t    count;
 
 #if (CELL_USE_UDP != 0)
+    if (to != NULL)
+    {
+        (void)snprintf(cell_sim7600_peer[id], sizeof(cell_sim7600_peer[id]), ",\"%s\",%u", to->address,
+                       to->port);
+    }
+
     peer = cell.priv.tcp[id].udp ? cell_sim7600_peer[id] : peer;
+#else
+    (void)to;
 #endif
 
     if (cell.priv.tcp[id].tls)
     {
         err = cell_send_data(data, *len, "+CCHSEND:", CELL_SEND_MS, "AT+CCHSEND=%u,%u",
-                             session - CELL_SIM7600_TLS, *len);
+                             session - CELL_TCP_TLS, *len);
         err = cell_reason(err, "+CCHSEND:", 1U);
     }
     else
@@ -330,7 +336,7 @@ cell_err_t cell_module_tcp_receive(uint8_t id, uint16_t size)
     /* How many there are first, as to read none is an error here. */
     if (cell.priv.tcp[id].tls)
     {
-        session -= CELL_SIM7600_TLS;
+        session -= CELL_TCP_TLS;
         err      = cell_send("OK", CELL_ANSWER_MS, "AT+CCHRECV?");
 
         if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+CCHRECV: LEN"), 1U + session) > 0))
@@ -363,8 +369,31 @@ cell_err_t cell_module_tcp_close(uint8_t id)
     uint8_t session = cell.priv.tcp[id].session;
 
     return cell.priv.tcp[id].tls
-               ? cell_send("+CCHCLOSE:", CELL_SEND_MS, "AT+CCHCLOSE=%u", session - CELL_SIM7600_TLS)
+               ? cell_send("+CCHCLOSE:", CELL_SEND_MS, "AT+CCHCLOSE=%u", session - CELL_TCP_TLS)
                : cell_send("+CIPCLOSE:", CELL_SEND_MS, "AT+CIPCLOSE=%u", session);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Let clients connect to a port.
+ *
+ * @param[in] port  The port, 0 to stop.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_tcp_listen(uint16_t port)
+{
+    /* It may do so already, as when the STM32 alone has restarted. It says no when it does not. */
+    cell_err_t err = cell_send("+SERVERSTOP:", CELL_ANSWER_MS, "AT+SERVERSTOP=0");
+
+    err = cell_reason(err, "+SERVERSTOP:", 1U);
+
+    if (port != 0U)
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+SERVERSTART=%u,0", port);
+        err = cell_reason(err, "+CIPERROR:", 0U);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
@@ -509,20 +538,19 @@ cell_err_t cell_module_stop(bool recording)
  * @brief Get ready to exchange packets with a server.
  *
  * @param[in] id    The connection.
- * @param[in] host  The server.
- * @param[in] port  Its port.
+ * @param[in] host  The server, NULL for packets from anybody.
+ * @param[in] port  Its port, or ours.
  * @return CELL_ERR_NONE, CELL_ERR_REFUSED when the name is not known, or another CELL_ERR_ value.
  */
 static cell_err_t cell_sim7600_udp_open(uint8_t id, const char *host, uint16_t port)
 {
     char       found[16];
-    const char *address = host;
-    size_t     len      = strspn(host, "0123456789.");
+    const char *address = (host != NULL) ? host : "";
+    size_t     len      = strspn(address, "0123456789.");
+    uint8_t    session  = cell.priv.tcp[id].session;
     cell_err_t err      = CELL_ERR_NONE;
 
-    cell.priv.tcp[id].session = id;
-
-    if ((host[len] != '\0') || (len >= sizeof(found)))
+    if ((address[len] != '\0') || (len >= sizeof(found)))
     {
         /* Not an address, and a packet needs one. */
         err     = cell_send("+CDNSGIP:", CELL_CONNECT_MS, "AT+CDNSGIP=\"%s\"", host);
@@ -536,8 +564,9 @@ static cell_err_t cell_sim7600_udp_open(uint8_t id, const char *host, uint16_t p
         (void)snprintf(cell_sim7600_peer[id], sizeof(cell_sim7600_peer[id]), ",\"%s\",%u", address,
                        port);
 
-        err = cell_send("+CIPOPEN:", CELL_CONNECT_MS, "AT+CIPOPEN=%u,\"UDP\",,,%u", id,
-                        CELL_SIM7600_UDP_PORT + id);
+        /* The port is ours. Packets from anybody come in there. */
+        err = cell_send("+CIPOPEN:", CELL_CONNECT_MS, "AT+CIPOPEN=%u,\"UDP\",,,%u", session,
+                        (host != NULL) ? (unsigned)(CELL_SIM7600_UDP_PORT + id) : (unsigned)port);
         err = cell_reason(err, "+CIPOPEN:", 1U);
     }
 
@@ -567,7 +596,7 @@ static cell_err_t cell_sim7600_tls_open(uint8_t id, const char *host, uint16_t p
 
     if (session < CELL_SIM7600_TLS_COUNT)
     {
-        cell.priv.tcp[id].session = CELL_SIM7600_TLS + session;
+        cell.priv.tcp[id].session = CELL_TCP_TLS + session;
 
         /* Started once, with bytes kept until asked for and a word on how each send went. It refuses
            when it runs already. */
@@ -620,7 +649,7 @@ static bool cell_sim7600_tls_used(uint8_t session)
     for (i = 0U; i < CELL_TCP_COUNT; i++)
     {
         used = used || (cell.priv.tcp[i].open &&
-                        (cell.priv.tcp[i].session == (CELL_SIM7600_TLS + session)));
+                        (cell.priv.tcp[i].session == (CELL_TCP_TLS + session)));
     }
 
     return used;
@@ -656,6 +685,20 @@ static void cell_sim7600_on_closed(atc_t *handle, const atc_message_t *message)
 
 /*****************************************************************************************************/
 /**
+ * @brief Event: a client has connected.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with its number first: +CLIENT: 0,0,10.7.76.34:57202
+ */
+static void cell_sim7600_on_client(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_tcp_came(cell_int(message->line, 0U), cell_value(message->line, 2U));
+}
+
+/*****************************************************************************************************/
+/**
  * @brief Event: bytes have come for an encrypted connection.
  *
  * @param[in,out] handle   The commands.
@@ -665,7 +708,7 @@ static void cell_sim7600_on_tls_bytes(atc_t *handle, const atc_message_t *messag
 {
     (void)handle;
 
-    cell_tcp_mark((int32_t)CELL_SIM7600_TLS + cell_int(message->line, 0U), false);
+    cell_tcp_mark((int32_t)CELL_TCP_TLS + cell_int(message->line, 0U), false);
 }
 
 /*****************************************************************************************************/
@@ -679,7 +722,7 @@ static void cell_sim7600_on_tls_closed(atc_t *handle, const atc_message_t *messa
 {
     (void)handle;
 
-    cell_tcp_mark((int32_t)CELL_SIM7600_TLS + cell_int(message->line, 0U), true);
+    cell_tcp_mark((int32_t)CELL_TCP_TLS + cell_int(message->line, 0U), true);
 }
 #endif
 

@@ -45,6 +45,7 @@
 #define FAKE_FILE_SIZE          10240U
 #define FAKE_PLACES             20U     /* Of the SIM card.                           */
 #define FAKE_SENT               8U
+#define FAKE_PACKETS            8U
 #define FAKE_ADDRESS            "203.0.113.7"   /* Where every name leads to.         */
 
 /* Which module it is, for tests of what only some of them do. */
@@ -60,12 +61,23 @@
  * ****************************************************************************************************
 */
 
+/* Where a packet came from, for a port that anybody may send to. */
+typedef struct
+{
+    char     from[16];
+    uint32_t port;
+    uint32_t len;
+
+} fake_packet_t;
+
 /* One connection, as the module and the server see it. */
 typedef struct
 {
     bool     open;          /* The module has it.                         */
     bool     tls;           /* Encrypted.                                 */
     bool     udp;           /* Packets.                                   */
+    bool     anybody;       /* Packets from everywhere, not one server.   */
+    bool     client;        /* It came to us.                             */
     bool     over;          /* The server has closed it.                  */
     bool     told;          /* The module has said that bytes are there.  */
     char     host[64];
@@ -73,6 +85,9 @@ typedef struct
     uint32_t local;         /* The port at this end, where it is told.    */
     uint8_t  in[24000];     /* From the server, not read yet.             */
     uint32_t in_len;
+
+    fake_packet_t packets[FAKE_PACKETS]; /* The same, a packet each.      */
+    uint32_t      packet_count;
 
 } fake_connection_t;
 
@@ -127,6 +142,10 @@ typedef struct
     uint32_t    presses;          /* And how often its key was pressed.                        */
     uint32_t    pins_wrong;
     uint32_t    unknown;          /* Commands that no manual has.                              */
+    uint32_t    listens;          /* The port for clients, 0 for none.                         */
+    uint32_t    udp_mode[6];      /* SIM800's, 1 for packets from and to anybody.              */
+    uint32_t    udp_port[6];      /* And the port at this end.                                 */
+    bool        says_sender;
 
     /* The SIM card: a message in each place, as the network carries it. NULL for none. */
     bool        sms_as_text;      /* It was told to show them so, as others want it.           */
@@ -212,6 +231,12 @@ const uint8_t *fake_got(size_t *len);
 /* The server sends bytes, or closes. */
 void fake_send(uint32_t id, const void *data, size_t len);
 void fake_close(uint32_t id);
+
+/* A client connects to the port that is listened at. Its number in the module. */
+uint32_t fake_client(const char *address, uint32_t port);
+
+/* Somebody sends a packet to a port of ours. */
+void fake_packet(uint32_t to, const char *address, uint32_t port, const void *data, size_t len);
 
 /* The connection to a port, or FAKE_CONNECTIONS when there is none. */
 uint32_t fake_find(uint32_t port);

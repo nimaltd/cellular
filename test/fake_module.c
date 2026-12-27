@@ -200,6 +200,17 @@ static void slowly(void)
  * ****************************************************************************************************
 */
 
+/* No clients and nobody else any more. */
+static void drop_connections(uint32_t end)
+{
+    for (uint32_t i = 0U; i < end; i++)
+    {
+        fake.connections[i].open = false;
+    }
+
+    fake.listens = 0U;
+}
+
 static void go_off(void)
 {
     fake.on     = false;
@@ -210,10 +221,7 @@ static void go_off(void)
     wanted      = 0U;
     told_len    = 0U;
 
-    for (uint32_t i = 0U; i < FAKE_CONNECTIONS; i++)
-    {
-        fake.connections[i].open = false;
-    }
+    drop_connections(FAKE_CONNECTIONS);
 }
 
 /* It runs from now on, with everything as it was saved. */
@@ -364,7 +372,7 @@ static bool file_delete(const char *file_name)
 static void tell_bytes(uint32_t id)
 {
     fake_connection_t *connection = &fake.connections[id];
-    unsigned          shown       = (unsigned)((id >= TLS_FIRST) ? (id - TLS_FIRST) : id);
+    unsigned          shown       = (unsigned)((IS_SIM7600 && (id >= TLS_FIRST)) ? (id - TLS_FIRST) : id);
 
     if (connection->open && (connection->in_len > 0U) && !connection->told)
     {
@@ -377,6 +385,11 @@ static void tell_bytes(uint32_t id)
         else if (id >= TLS_FIRST)
         {
             line("+CCHEVENT: %u,RECV EVENT", shown);
+        }
+        else if (fake.says_sender && connection->anybody)
+        {
+            line("+CIPRXGET: 1,%u,%s:%u", shown, connection->packets[0].from,
+                 (unsigned)connection->packets[0].port);
         }
         else
         {
@@ -392,6 +405,43 @@ static void take_bytes(uint32_t id, uint32_t count)
     connection->in_len -= count;
     connection->told    = (connection->in_len > 0U);
     memmove(connection->in, &connection->in[count], connection->in_len);
+
+    while ((count > 0U) && (connection->packet_count > 0U))
+    {
+        uint32_t part = (count < connection->packets[0].len) ? count : connection->packets[0].len;
+
+        connection->packets[0].len -= part;
+        count                      -= part;
+
+        if (connection->packets[0].len == 0U)
+        {
+            connection->packet_count--;
+            memmove(connection->packets, &connection->packets[1],
+                    connection->packet_count * sizeof(connection->packets[0]));
+        }
+    }
+}
+
+#if IS_SIM7600
+/* Clients of the one that listens that are still there. */
+static uint32_t clients(void)
+{
+    uint32_t count = 0U;
+
+    for (uint32_t i = 0U; i < FAKE_CONNECTIONS; i++)
+    {
+        count += (fake.connections[i].open && fake.connections[i].client) ? 1U : 0U;
+    }
+
+    return count;
+}
+#endif
+
+/* Packets go somewhere else from here on. */
+static void send_to(uint32_t id, const char *host, uint32_t port)
+{
+    (void)snprintf(fake.connections[id].host, sizeof(fake.connections[id].host), "%s", host);
+    fake.connections[id].port = port;
 }
 
 /* The bytes for a server have come. */
@@ -773,11 +823,7 @@ static bool obey_module(void)
     }
     else if (is_all("AT+CIPSHUT"))
     {
-        for (a = 0U; a < FAKE_CONNECTIONS; a++)
-        {
-            fake.connections[a].open = false;
-        }
-
+        drop_connections(FAKE_CONNECTIONS);
         fake.online = false;
         line("SHUT OK");
     }
@@ -818,7 +864,71 @@ static bool obey_module(void)
         {
             slowly();
             b = connect_to(a, text, b, fake.tls_on, is_udp(kind));
+
+            if (is_udp(kind))
+            {
+                fake.connections[a].anybody = (fake.udp_mode[a] == 1U);
+                fake.connections[a].local   = fake.udp_port[a];
+            }
+
             line("%u, CONNECT %s", a, (b == 0U) ? "OK" : "FAIL");
+        }
+    }
+    else if (sscanf(told, "AT+CIPUDPMODE=%u,2,\"%15[0-9.]\",%u", &a, text, &b) == 3)
+    {
+        if (fake.connections[a].open && fake.connections[a].anybody)
+        {
+            send_to(a, text, b);
+            ends(true);
+        }
+        else
+        {
+            line("+CME ERROR: 3");
+        }
+    }
+    else if ((sscanf(told, "AT+CIPUDPMODE=%u,%u", &a, &b) == 2) && (b < 2U))
+    {
+        TEST_ASSERT_TRUE((a <= 5U) && !fake.connections[a].open);
+        fake.udp_mode[a] = fake.firmware_old ? 0U : b;
+        ends(!fake.firmware_old);
+    }
+    else if (sscanf(told, "AT+CLPORT=%u,\"UDP\",%u", &a, &b) == 2)
+    {
+        TEST_ASSERT_TRUE((a <= 5U) && !fake.connections[a].open);
+        fake.udp_port[a] = b;
+        ends(true);
+    }
+    else if (is_all("AT+CIPSRIP=1"))
+    {
+        fake.says_sender = true;
+        ends(true);
+    }
+    else if (sscanf(told, "AT+CIPSERVER=1,%u", &a) == 1)
+    {
+        /* Not once there is a connection. */
+        for (c = 0U; (c < 6U) && !fake.connections[c].open; c++)
+        {
+        }
+
+        if (fake.online && (fake.listens == 0U) && (c == 6U))
+        {
+            fake.listens = a;
+            ends(true);
+            line("SERVER OK");
+        }
+        else
+        {
+            line("+CME ERROR: 3");
+        }
+    }
+    else if (is_all("AT+CIPSERVER=0"))
+    {
+        ends(fake.listens != 0U);
+
+        if (fake.listens != 0U)
+        {
+            fake.listens = 0U;
+            line("SERVER CLOSE");
         }
     }
     else if (sscanf(told, "AT+CIPSEND=%u,%u", &a, &b) == 2)
@@ -842,7 +952,25 @@ static bool obey_module(void)
         if (fake.connections[a].open || (fake.connections[a].in_len > 0U))
         {
             b = (fake.connections[a].in_len < b) ? fake.connections[a].in_len : b;
-            line("+CIPRXGET: 2,%u,%u,%u", a, b, (unsigned)(fake.connections[a].in_len - b));
+
+            if (fake.connections[a].packet_count > 0U)
+            {
+                /* A packet at a time, as each has a sender. */
+                b = (fake.connections[a].packets[0].len < b) ? fake.connections[a].packets[0].len : b;
+            }
+
+            c = (unsigned)(fake.connections[a].in_len - b);
+
+            if (fake.says_sender && (fake.connections[a].packet_count > 0U))
+            {
+                line("+CIPRXGET: 2,%u,%u,%u,%s:%u", a, b, c, fake.connections[a].packets[0].from,
+                     (unsigned)fake.connections[a].packets[0].port);
+            }
+            else
+            {
+                line("+CIPRXGET: 2,%u,%u,%u", a, b, c);
+            }
+
             say_bytes(fake.connections[a].in, b);
             take_bytes(a, b);
             ends(true);
@@ -975,11 +1103,7 @@ static bool obey_module(void)
         slowly();
         ends(is_all("AT+QIDEACT=1") || !fake.online);
         fake.online = is_all("AT+QIACT=1");
-
-        for (a = 0U; a < FAKE_CONNECTIONS; a++)
-        {
-            fake.connections[a].open = false;
-        }
+        drop_connections(FAKE_CONNECTIONS);
     }
     else if (is_all("AT+QIACT?"))
     {
@@ -1012,9 +1136,46 @@ static bool obey_module(void)
             line("+%s: %u,%u", tls ? "QSSLOPEN" : "QIOPEN", a, b);
         }
     }
+    else if (sscanf(told, "AT+QIOPEN=1,%u,\"UDP SERVICE\",\"127.0.0.1\",0,%u,0", &a, &b) == 2)
+    {
+        TEST_ASSERT_TRUE((a <= 11U) && (b > 0U));
+        ends(fake.online);
+
+        if (fake.online)
+        {
+            c                           = connect_to(a, "", 0U, false, true);
+            fake.connections[a].anybody = true;
+            fake.connections[a].local   = b;
+            line("+QIOPEN: %u,%u", a, c);
+        }
+    }
+    else if (sscanf(told, "AT+QIOPEN=1,%u,\"TCP LISTENER\",\"127.0.0.1\",0,%u,0", &a, &b) == 2)
+    {
+        TEST_ASSERT_TRUE((a == 11U) && (b > 0U));
+        TEST_ASSERT_FALSE_MESSAGE(fake.connections[a].open, "a number that is in use");
+        ends(fake.online);
+
+        if (fake.online)
+        {
+            /* It is taken, and not one of those that bytes come from. */
+            memset(&fake.connections[a], 0, sizeof(fake.connections[a]));
+            fake.connections[a].open = true;
+            fake.listens             = (fake.refuse == 0U) ? b : 0U;
+            line("+QIOPEN: %u,%lu", a, (unsigned long)fake.refuse);
+        }
+    }
     else if ((sscanf(told, "AT+QISEND=%u,%u", &a, &b) == 2) ||
              (sscanf(told, "AT+QSSLSEND=%u,%u", &a, &b) == 2))
     {
+        c = 0U;
+        TEST_ASSERT_EQUAL_MESSAGE(sscanf(told, "AT+QISEND=%u,%u,\"%15[0-9.]\",%u", &a, &b, text, &c) == 4,
+                                  fake.connections[a].anybody, "where to, or an address it knows");
+
+        if (c > 0U)
+        {
+            send_to(a, text, c);
+        }
+
         if (fake.connections[a].open && (fake.connections[a].tls == tls) && !fake.connections[a].over)
         {
             TEST_ASSERT_TRUE((b > 0U) && (b <= 1460U));
@@ -1030,6 +1191,7 @@ static bool obey_module(void)
     else if ((sscanf(told, "AT+QIRD=%u,%u", &a, &b) == 2) || (sscanf(told, "AT+QSSLRECV=%u,%u", &a, &b) == 2))
     {
         TEST_ASSERT_TRUE((b > 0U) && (b <= 1500U));
+        TEST_ASSERT_FALSE_MESSAGE(fake.connections[a].anybody, "this one gives whole packets");
 
         if (fake.connections[a].open && (fake.connections[a].tls == tls))
         {
@@ -1044,8 +1206,28 @@ static bool obey_module(void)
             ends(false);
         }
     }
+    else if (sscanf(told, "AT+QIRD=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE_MESSAGE(fake.connections[a].anybody, "this one wants to know how much");
+
+        if (fake.connections[a].packet_count > 0U)
+        {
+            b = fake.connections[a].packets[0].len;
+            line("+QIRD: %u,\"%s\",%u", b, fake.connections[a].packets[0].from,
+                 (unsigned)fake.connections[a].packets[0].port);
+            say_bytes(fake.connections[a].in, b);
+            take_bytes(a, b);
+        }
+        else
+        {
+            line("+QIRD: 0");
+        }
+
+        ends(fake.connections[a].open);
+    }
     else if ((sscanf(told, "AT+QICLOSE=%u", &a) == 1) || (sscanf(told, "AT+QSSLCLOSE=%u", &a) == 1))
     {
+        fake.listens             = (a == 11U) ? 0U : fake.listens;
         fake.connections[a].open = false;
         ends(true);
     }
@@ -1200,11 +1382,7 @@ static bool obey_module(void)
     {
         if (fake.online)
         {
-            for (a = 0U; a < TLS_FIRST; a++)
-            {
-                fake.connections[a].open = false;
-            }
-
+            drop_connections(TLS_FIRST);
             fake.online = false;
             ends(true);
             slowly();
@@ -1246,7 +1424,8 @@ static bool obey_module(void)
         if (fake.online)
         {
             line("+CIPOPEN: %u,%lu", a, (unsigned long)connect_to(a, "", 0U, false, true));
-            fake.connections[a].local = b;
+            fake.connections[a].local   = b;
+            fake.connections[a].anybody = true;
         }
 
         ends(fake.online && (fake.refuse == 0U));
@@ -1266,8 +1445,7 @@ static bool obey_module(void)
 
         if (done)
         {
-            (void)snprintf(fake.connections[a].host, sizeof(fake.connections[a].host), "%s", text);
-            fake.connections[a].port = c;
+            send_to(a, text, c);
         }
 
         done = true;
@@ -1332,6 +1510,29 @@ static bool obey_module(void)
         }
 
         fake.connections[a].open = false;
+    }
+    else if (sscanf(told, "AT+SERVERSTART=%u,%u", &a, &b) == 2)
+    {
+        TEST_ASSERT_TRUE((a > 0U) && (b <= 3U));
+
+        if (fake.online && (fake.listens == 0U))
+        {
+            fake.listens = a;
+        }
+        else
+        {
+            line("+CIPERROR: %u", fake.online ? 13U : 2U);
+            a = 0U;
+        }
+
+        ends(a != 0U);
+    }
+    else if (is_all("AT+SERVERSTOP=0"))
+    {
+        a = (fake.online && (fake.listens != 0U) && (clients() == 0U)) ? 0U : 4U;
+        line("+SERVERSTOP: 0,%u", a);
+        ends(a == 0U);
+        fake.listens = (a == 0U) ? 0U : fake.listens;
     }
     else if (is_all("AT+CCHSET=1,1"))
     {
@@ -2145,6 +2346,68 @@ void fake_close(uint32_t id)
             line("+IPCLOSE: %lu,1", (unsigned long)id);
         }
     }
+}
+
+uint32_t fake_client(const char *address, uint32_t port)
+{
+    uint32_t          id = IS_QUECTEL ? 10U : 0U;
+    fake_connection_t *connection;
+
+    TEST_ASSERT_TRUE_MESSAGE(fake.listens != 0U, "nobody listens");
+    TEST_ASSERT_TRUE_MESSAGE(fake.gives || IS_QUECTEL, "bytes would come without being asked for");
+
+    /* The numbers are the module's choice. */
+    while (fake.connections[id].open)
+    {
+        id += IS_QUECTEL ? UINT32_MAX : 1U;
+        TEST_ASSERT_TRUE_MESSAGE(id < (IS_SIM800 ? 6U : 11U), "no number is free");
+    }
+
+    connection = &fake.connections[id];
+    memset(connection, 0, sizeof(*connection));
+    connection->open   = true;
+    connection->client = true;
+    send_to(id, address, port);
+
+    if (IS_SIM800)
+    {
+        line("%lu, REMOTE IP: %s", (unsigned long)id, address);
+    }
+    else if (IS_SIM7600)
+    {
+        line("+CLIENT: %lu,0,%s:%lu", (unsigned long)id, address, (unsigned long)port);
+    }
+    else
+    {
+        line("+QIURC: \"incoming\",%lu,11,\"%s\",%lu", (unsigned long)id, address, (unsigned long)port);
+    }
+
+    return id;
+}
+
+void fake_packet(uint32_t to, const char *address, uint32_t port, const void *data, size_t len)
+{
+    fake_connection_t *connection = NULL;
+    fake_packet_t     *packet;
+    uint32_t          id;
+
+    for (uint32_t i = 0U; i < FAKE_CONNECTIONS; i++)
+    {
+        if (fake.connections[i].open && fake.connections[i].anybody && (fake.connections[i].local == to))
+        {
+            connection = &fake.connections[i];
+            id         = i;
+        }
+    }
+
+    TEST_ASSERT_NOT_NULL_MESSAGE(connection, "nobody gets this packet");
+    TEST_ASSERT_TRUE(connection->packet_count < FAKE_PACKETS);
+    packet       = &connection->packets[connection->packet_count];
+    packet->port = port;
+    packet->len  = (uint32_t)len;
+    (void)snprintf(packet->from, sizeof(packet->from), "%s", address);
+    connection->packet_count++;
+    fake_send(id, data, len);
 }
 
 uint32_t fake_find(uint32_t port)

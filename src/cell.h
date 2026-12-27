@@ -127,6 +127,15 @@
 /** Connections at a time, TCP and UDP together. FTP takes two, HTTP and MQTT one each. */
 #define CELL_TCP_COUNT          6U
 
+/** Numbers the module has for connections, those of clients included. One of Quectel's twelve listens. */
+#if (CELL_MODULE == CELL_MODULE_SIM800)
+#define CELL_LINK_COUNT         6U
+#elif (CELL_MODULE == CELL_MODULE_QUECTEL)
+#define CELL_LINK_COUNT         11U
+#else
+#define CELL_LINK_COUNT         10U
+#endif
+
 /** Room for a phone number, or a name in its place, with its end. */
 #define CELL_NUMBER_SIZE        24U
 
@@ -332,6 +341,30 @@ typedef struct
 #if (CELL_USE_TCP != 0)
 /*****************************************************************************************************/
 /**
+ * @brief The other end, where it came to you: a client, or whoever sent a packet.
+ */
+typedef struct
+{
+    char     address[16]; /**< Its IP address. Empty when the module does not say. */
+    uint16_t port;        /**< Its port, and 0 when the module does not say.       */
+
+} cell_peer_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief The library's: the same, as short as it gets.
+ */
+typedef struct
+{
+    uint8_t  address[4]; /**< The four numbers of it.             */
+    uint16_t port;       /**< Its port.                           */
+    bool     here;       /**< There is one.                       */
+    bool     closed;     /**< A client that has closed already.   */
+
+} cell_caller_t;
+
+/*****************************************************************************************************/
+/**
  * @brief The library's: one connection.
  */
 typedef struct
@@ -339,6 +372,7 @@ typedef struct
     bool     open;    /**< It is somebody's.                                      */
     bool     tls;     /**< Encrypted.                                             */
     bool     udp;     /**< Packets, not TCP.                                      */
+    bool     anybody; /**< Packets from and to anybody, not one server.           */
     bool     waiting; /**< The module has bytes for it, or may have.              */
     bool     closed;  /**< The other end closed it.                               */
     uint8_t  session; /**< Its number in the module, when that is another.        */
@@ -441,6 +475,10 @@ typedef struct
 
 #if (CELL_USE_TCP != 0)
     cell_tcp_t         tcp[CELL_TCP_COUNT];        /**< The connections.                           */
+    cell_caller_t      callers[CELL_LINK_COUNT];   /**< Clients nobody took yet, by their number.  */
+    cell_caller_t      from;                       /**< Who sent the packet that was read last.    */
+    uint16_t           listen;                     /**< The port the user wants clients at, or 0.  */
+    bool               listens;                    /**< And the module lets them come.             */
     bool               tls_check;                  /**< Check the server with the certificate.     */
 #endif
 
@@ -682,6 +720,18 @@ cell_err_t cell_tcp_close(uint8_t id);
 
 /*****************************************************************************************************/
 /**
+ * @brief Be a server: let clients connect to a port, 0 to stop.
+ */
+cell_err_t cell_tcp_listen(uint16_t port);
+
+/*****************************************************************************************************/
+/**
+ * @brief Take the next client, or wait for one.
+ */
+cell_err_t cell_tcp_accept(uint8_t *id, cell_peer_t *from, uint32_t timeout_ms);
+
+/*****************************************************************************************************/
+/**
  * @brief Say who has to have signed the certificate of a server, for TLS from here on.
  */
 cell_err_t cell_tls_trust(const char *certificate);
@@ -711,6 +761,25 @@ cell_err_t cell_udp_receive(uint8_t id, void *data, uint16_t size, uint16_t *len
  * @brief Be done with it.
  */
 cell_err_t cell_udp_close(uint8_t id);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get ready for packets from anybody, at a port of yours.
+ */
+cell_err_t cell_udp_listen(uint8_t *id, uint16_t port);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send one packet to somebody.
+ */
+cell_err_t cell_udp_send_to(uint8_t id, const cell_peer_t *to, const void *data, uint16_t len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get a packet, or wait for one, and see who sent it.
+ */
+cell_err_t cell_udp_receive_from(uint8_t id, cell_peer_t *from, void *data, uint16_t size, uint16_t *len,
+                                 uint32_t timeout_ms);
 #endif
 
 #if (CELL_USE_HTTP != 0)

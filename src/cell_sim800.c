@@ -40,6 +40,10 @@
 /* The file of cell_tls_trust(). The module takes no other ending. */
 #define CELL_SIM800_TRUST       "cell_ca.crt"
 
+/* It has to be told of a server, also for packets from and to anybody. This one is nobody's: the address
+   is one for examples, and nothing is ever sent there. */
+#define CELL_SIM800_NOBODY      "192.0.2.1"
+
 /* The volume to play with, 0 to 100. */
 #define CELL_SIM800_VOLUME      90
 
@@ -80,15 +84,20 @@ static cell_sim800_file_t cell_sim800_file;
  * ****************************************************************************************************
 */
 
+#if (CELL_USE_UDP != 0)
+static cell_err_t cell_sim800_udp(uint8_t number, uint16_t port);
+#endif
 #if (CELL_USE_TCP != 0)
-static void cell_sim800_on_bytes(atc_t *handle, const atc_message_t *message);
-static void cell_sim800_on_closed(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_bytes(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_data(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_closed(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_client(atc_t *handle, const atc_message_t *message);
 #endif
 #if (CELL_USE_CALL != 0)
-static void cell_sim800_on_key(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_key(atc_t *handle, const atc_message_t *message);
 #endif
 #if (CELL_USE_FILE != 0)
-static void cell_sim800_on_file(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_file(atc_t *handle, const atc_message_t *message);
 #endif
 
 /*
@@ -116,8 +125,9 @@ const atc_event_t cell_module_events[] =
 #endif
 #if (CELL_USE_TCP != 0)
     {"+CIPRXGET: 1,<id>", cell_sim800_on_bytes},
-    {"+CIPRXGET: 2,<id>,<len>,<rest>", cell_on_data},
+    {"+CIPRXGET: 2,<id>,<len>,<rest>", cell_sim800_on_data},
     {"<id>CLOSED", cell_sim800_on_closed},
+    {"<id>REMOTE IP:", cell_sim800_on_client},
 #endif
 #if (CELL_USE_AUDIO != 0)
     {"+CREC: 0", cell_on_played},
@@ -271,18 +281,17 @@ cell_err_t cell_module_time_sync(const char *server)
  * @brief Connect.
  *
  * @param[in] id    The connection.
- * @param[in] host  The server.
- * @param[in] port  Its port.
+ * @param[in] host  The server, NULL for packets from anybody.
+ * @param[in] port  Its port, or ours.
  * @param[in] tls   true for an encrypted one.
  * @return CELL_ERR_NONE, CELL_ERR_REFUSED when the server is not there, or another CELL_ERR_ value.
  */
 cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, bool tls)
 {
     /* For the next one to connect. Older firmware cannot do it, and does not know the command. */
-    cell_err_t err = cell_send("OK", CELL_ANSWER_MS, "AT+CIPSSL=%d", tls ? 1 : 0);
+    cell_err_t err    = cell_send("OK", CELL_ANSWER_MS, "AT+CIPSSL=%d", tls ? 1 : 0);
+    uint8_t    number = cell.priv.tcp[id].session;
     char       expect[64];
-
-    cell.priv.tcp[id].session = id;
 
     if (!tls)
     {
@@ -298,14 +307,22 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
         err = (err == CELL_ERR_ERROR) ? CELL_ERR_UNSUPPORTED : err;
     }
 
+#if (CELL_USE_UDP != 0)
+    if (cell.priv.tcp[id].udp)
+    {
+        err = cell_sim800_udp(number, (host == NULL) ? port : 0U);
+    }
+#endif
+
     if (err == CELL_ERR_NONE)
     {
         /* 0, CONNECT OK. With its number, as another one may be closed meanwhile. */
-        (void)snprintf(expect, sizeof(expect), "%u<,>CONNECT OK|%u<,>CONNECT FAIL|%u<,>CLOSED", id, id,
-                       id);
+        (void)snprintf(expect, sizeof(expect), "%u<,>CONNECT OK|%u<,>CONNECT FAIL|%u<,>CLOSED", number,
+                       number, number);
 
-        err = cell_send(expect, CELL_CONNECT_MS, "AT+CIPSTART=%u,\"%s\",\"%s\",%u", id,
-                        cell.priv.tcp[id].udp ? "UDP" : "TCP", host, port);
+        err = cell_send(expect, CELL_CONNECT_MS, "AT+CIPSTART=%u,\"%s\",\"%s\",%u", number,
+                        cell.priv.tcp[id].udp ? "UDP" : "TCP",
+                        (host != NULL) ? host : CELL_SIM800_NOBODY, port);
 
         if ((err == CELL_ERR_ERROR) && (strstr(cell.priv.answer, "ERROR") == NULL))
         {
@@ -321,14 +338,30 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
  * @brief Send up to CELL_TCP_PIECE bytes. The server has them by the time it returns.
  *
  * @param[in]     id    The connection.
+ * @param[in]     to    Who gets them, NULL for the server it was opened for.
  * @param[in]     data  The bytes.
  * @param[in,out] len   How many, then how many went. It is all of them here.
  * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
  */
-cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len)
+cell_err_t cell_module_tcp_send(uint8_t id, const cell_peer_t *to, const void *data, uint16_t *len)
 {
-    return cell_send_data(data, *len, "<id>SEND OK|<id>SEND FAIL", CELL_SEND_MS, "AT+CIPSEND=%u,%u", id,
-                          *len);
+    uint8_t    number = cell.priv.tcp[id].session;
+    cell_err_t err    = CELL_ERR_NONE;
+
+    if (to != NULL)
+    {
+        /* From here on packets go there. */
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+CIPUDPMODE=%u,2,\"%s\",%u", number, to->address,
+                        to->port);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send_data(data, *len, "<id>SEND OK|<id>SEND FAIL", CELL_SEND_MS, "AT+CIPSEND=%u,%u",
+                             number, *len);
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
@@ -341,7 +374,7 @@ cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len)
  */
 cell_err_t cell_module_tcp_receive(uint8_t id, uint16_t size)
 {
-    return cell_send("OK", CELL_ANSWER_MS, "AT+CIPRXGET=2,%u,%u", id, size);
+    return cell_send("OK", CELL_ANSWER_MS, "AT+CIPRXGET=2,%u,%u", cell.priv.tcp[id].session, size);
 }
 
 /*****************************************************************************************************/
@@ -353,7 +386,20 @@ cell_err_t cell_module_tcp_receive(uint8_t id, uint16_t size)
  */
 cell_err_t cell_module_tcp_close(uint8_t id)
 {
-    return cell_send("<id>CLOSE OK", CELL_ANSWER_MS, "AT+CIPCLOSE=%u,1", id);
+    return cell_send("<id>CLOSE OK", CELL_ANSWER_MS, "AT+CIPCLOSE=%u,1", cell.priv.tcp[id].session);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Let clients connect to a port.
+ *
+ * @param[in] port  The port, 0 to stop.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_tcp_listen(uint16_t port)
+{
+    return (port != 0U) ? cell_send("SERVER OK", CELL_ANSWER_MS, "AT+CIPSERVER=1,%u", port)
+                        : cell_send("SERVER CLOSE", CELL_ANSWER_MS, "AT+CIPSERVER=0");
 }
 
 /*****************************************************************************************************/
@@ -570,6 +616,44 @@ cell_err_t cell_module_stop(bool recording)
  * ****************************************************************************************************
 */
 
+#if (CELL_USE_UDP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Say whom packets of a connection come from and go to.
+ *
+ * @param[in] number  The connection, as the module counts them.
+ * @param[in] port    The port of ours that anybody may send to, 0 for one server only.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_sim800_udp(uint8_t number, uint16_t port)
+{
+    /* Each number keeps this until it is told otherwise. */
+    cell_err_t err = cell_send("OK", CELL_ANSWER_MS, "AT+CIPUDPMODE=%u,%d", number, (port != 0U) ? 1 : 0);
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+CLPORT=%u,\"UDP\",%u", number, port);
+    }
+
+    if (port == 0U)
+    {
+        /* As it is without them, so firmware that does not know them does as well. */
+        err = CELL_ERR_NONE;
+    }
+    else if (err == CELL_ERR_NONE)
+    {
+        /* With the sender in front of the bytes. */
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+CIPSRIP=1");
+    }
+    else
+    {
+        /* It cannot do it. */
+    }
+
+    return err;
+}
+#endif
+
 #if (CELL_USE_TCP != 0)
 /*****************************************************************************************************/
 /**
@@ -587,6 +671,19 @@ static void cell_sim800_on_bytes(atc_t *handle, const atc_message_t *message)
 
 /*****************************************************************************************************/
 /**
+ * @brief Event: the bytes themselves.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The bytes, after +CIPRXGET: 2,0,5,0 or +CIPRXGET: 2,0,5,0,10.7.76.34:7687
+ */
+static void cell_sim800_on_data(atc_t *handle, const atc_message_t *message)
+{
+    cell_tcp_caller(&cell.priv.from, cell_value(message->line, 4U));
+    cell_on_data(handle, message);
+}
+
+/*****************************************************************************************************/
+/**
  * @brief Event: the other end has closed a connection.
  *
  * @param[in,out] handle   The commands.
@@ -597,6 +694,22 @@ static void cell_sim800_on_closed(atc_t *handle, const atc_message_t *message)
     (void)handle;
 
     cell_tcp_mark(cell_int(message->line, 0U), true);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client has connected.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: 0, REMOTE IP: 10.7.76.34
+ */
+static void cell_sim800_on_client(atc_t *handle, const atc_message_t *message)
+{
+    const char *number = message->line;
+
+    (void)handle;
+
+    cell_tcp_came((int32_t)cell_number(&number, 10U), cell_value(message->line, 0U));
 }
 #endif
 

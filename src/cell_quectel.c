@@ -22,6 +22,7 @@
 */
 
 #include "cell_priv.h"
+#include <stdio.h>
 #include <string.h>
 
 #if (CELL_MODULE == CELL_MODULE_QUECTEL)
@@ -35,6 +36,9 @@
 /* The file of cell_tls_trust(). */
 #define CELL_QUECTEL_TRUST      "cell_ca.pem"
 
+/* The number that listens for clients. They get the ones below it, as our own connections do. */
+#define CELL_QUECTEL_LISTENER   CELL_LINK_COUNT
+
 /* The two kinds of records. */
 #define CELL_QUECTEL_AMR        3
 #define CELL_QUECTEL_WAV        13
@@ -46,11 +50,17 @@
 */
 
 #if (CELL_USE_TCP != 0)
-static void cell_quectel_on_bytes(atc_t *handle, const atc_message_t *message);
-static void cell_quectel_on_closed(atc_t *handle, const atc_message_t *message);
+static cell_err_t cell_quectel_serve(uint8_t number, const char *kind, uint16_t port);
+static int32_t    cell_quectel_session(const char *line);
+static void       cell_quectel_on_bytes(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_closed(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_client(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_UDP != 0)
+static void       cell_quectel_on_packet(atc_t *handle, const atc_message_t *message);
 #endif
 #if (CELL_USE_CALL != 0)
-static void cell_quectel_on_key(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_key(atc_t *handle, const atc_message_t *message);
 #endif
 
 /*
@@ -77,10 +87,14 @@ const atc_event_t cell_module_events[] =
 #if (CELL_USE_TCP != 0)
     {"+QIURC: \"recv\",<id>", cell_quectel_on_bytes},
     {"+QIURC: \"closed\",<id>", cell_quectel_on_closed},
+    {"+QIURC: \"incoming\",<id>", cell_quectel_on_client},
     {"+QIRD: <len>", cell_on_data},
     {"+QSSLURC: \"recv\",<id>", cell_quectel_on_bytes},
     {"+QSSLURC: \"closed\",<id>", cell_quectel_on_closed},
     {"+QSSLRECV: <len>", cell_on_data},
+#endif
+#if (CELL_USE_UDP != 0)
+    {"+QIRD: <len>,<from>", cell_quectel_on_packet},
 #endif
 #if (CELL_USE_FILE != 0)
     {"CONNECT <len>", cell_on_data},
@@ -206,19 +220,21 @@ cell_err_t cell_module_time_sync(const char *server)
  * @brief Connect.
  *
  * @param[in] id    The connection.
- * @param[in] host  The server.
- * @param[in] port  Its port.
+ * @param[in] host  The server, NULL for packets from anybody.
+ * @param[in] port  Its port, or ours.
  * @param[in] tls   true for an encrypted one.
  * @return CELL_ERR_NONE, CELL_ERR_REFUSED when the server is not there, or another CELL_ERR_ value.
  */
 cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, bool tls)
 {
-    cell_err_t err = CELL_ERR_NONE;
-
-    cell.priv.tcp[id].session = id;
+    uint8_t    number = cell.priv.tcp[id].session;
+    cell_err_t err    = CELL_ERR_NONE;
 
     if (tls)
     {
+        /* What the module says of these does not mean a client with the same number. */
+        cell.priv.tcp[id].session += CELL_TCP_TLS;
+
         /* Any version of TLS, whatever the clock says, and with the server's name for a machine that has
            more than one. */
         (void)cell_send("OK", CELL_ANSWER_MS, "AT+QSSLCFG=\"sslversion\",1,4");
@@ -237,14 +253,18 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
 
         if (err == CELL_ERR_NONE)
         {
-            err = cell_send("+QSSLOPEN:", CELL_CONNECT_MS, "AT+QSSLOPEN=1,1,%u,\"%s\",%u,0", id, host,
-                            port);
+            err = cell_send("+QSSLOPEN:", CELL_CONNECT_MS, "AT+QSSLOPEN=1,1,%u,\"%s\",%u,0", number,
+                            host, port);
             err = cell_reason(err, "+QSSLOPEN:", 1U);
         }
     }
+    else if (host == NULL)
+    {
+        err = cell_quectel_serve(number, "UDP SERVICE", port);
+    }
     else
     {
-        err = cell_send("+QIOPEN:", CELL_CONNECT_MS, "AT+QIOPEN=1,%u,\"%s\",\"%s\",%u,0,0", id,
+        err = cell_send("+QIOPEN:", CELL_CONNECT_MS, "AT+QIOPEN=1,%u,\"%s\",\"%s\",%u,0,0", number,
                         cell.priv.tcp[id].udp ? "UDP" : "TCP", host, port);
         err = cell_reason(err, "+QIOPEN:", 1U);
     }
@@ -263,14 +283,24 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
  * @brief Send up to CELL_TCP_PIECE bytes.
  *
  * @param[in]     id    The connection.
+ * @param[in]     to    Who gets them, NULL for the server it was opened for.
  * @param[in]     data  The bytes.
  * @param[in,out] len   How many, then how many went. 0 while the module is full.
  * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
  */
-cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len)
+cell_err_t cell_module_tcp_send(uint8_t id, const cell_peer_t *to, const void *data, uint16_t *len)
 {
-    cell_err_t err = cell_send_data(data, *len, "SEND OK|SEND FAIL", CELL_SEND_MS, "AT+%s=%u,%u",
-                                    cell.priv.tcp[id].tls ? "QSSLSEND" : "QISEND", id, *len);
+    char       peer[CELL_PEER_SIZE] = "";
+    cell_err_t err;
+
+    if (to != NULL)
+    {
+        (void)snprintf(peer, sizeof(peer), ",\"%s\",%u", to->address, to->port);
+    }
+
+    err = cell_send_data(data, *len, "SEND OK|SEND FAIL", CELL_SEND_MS, "AT+%s=%u,%u%s",
+                         cell.priv.tcp[id].tls ? "QSSLSEND" : "QISEND",
+                         cell.priv.tcp[id].session % CELL_TCP_TLS, *len, peer);
 
     if ((err == CELL_ERR_ERROR) && (strstr(cell.priv.answer, "SEND FAIL") != NULL))
     {
@@ -291,8 +321,13 @@ cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len)
  */
 cell_err_t cell_module_tcp_receive(uint8_t id, uint16_t size)
 {
-    return cell_send("OK", CELL_ANSWER_MS, "AT+%s=%u,%u", cell.priv.tcp[id].tls ? "QSSLRECV" : "QIRD",
-                     id, size);
+    uint32_t number = cell.priv.tcp[id].session % CELL_TCP_TLS;
+
+    /* From anybody it is one whole packet each time, and the module takes no size. */
+    return cell.priv.tcp[id].anybody
+               ? cell_send("OK", CELL_ANSWER_MS, "AT+QIRD=%u", (unsigned)number)
+               : cell_send("OK", CELL_ANSWER_MS, "AT+%s=%u,%u",
+                           cell.priv.tcp[id].tls ? "QSSLRECV" : "QIRD", (unsigned)number, size);
 }
 
 /*****************************************************************************************************/
@@ -305,7 +340,34 @@ cell_err_t cell_module_tcp_receive(uint8_t id, uint16_t size)
 cell_err_t cell_module_tcp_close(uint8_t id)
 {
     return cell_send("OK", CELL_SEND_MS, "AT+%s=%u", cell.priv.tcp[id].tls ? "QSSLCLOSE" : "QICLOSE",
-                     id);
+                     cell.priv.tcp[id].session % CELL_TCP_TLS);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Let clients connect to a port.
+ *
+ * @param[in] port  The port, 0 to stop.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_tcp_listen(uint16_t port)
+{
+    cell_err_t err = CELL_ERR_NONE;
+    cell_err_t closed;
+
+    if (port != 0U)
+    {
+        err = cell_quectel_serve(CELL_QUECTEL_LISTENER, "TCP LISTENER", port);
+    }
+
+    if ((port == 0U) || (err != CELL_ERR_NONE))
+    {
+        /* Its number is taken also when it does not work. */
+        closed = cell_send("OK", CELL_SEND_MS, "AT+QICLOSE=%u", CELL_QUECTEL_LISTENER);
+        err    = (port == 0U) ? closed : err;
+    }
+
+    return err;
 }
 
 /*****************************************************************************************************/
@@ -458,6 +520,37 @@ cell_err_t cell_module_stop(bool recording)
 #if (CELL_USE_TCP != 0)
 /*****************************************************************************************************/
 /**
+ * @brief Let others come to a port: clients, or packets from anybody.
+ *
+ * @param[in] number  The connection, as the module counts them.
+ * @param[in] kind    What the module calls it.
+ * @param[in] port    The port.
+ * @return CELL_ERR_NONE, CELL_ERR_REFUSED when the port is taken, or another CELL_ERR_ value.
+ */
+static cell_err_t cell_quectel_serve(uint8_t number, const char *kind, uint16_t port)
+{
+    cell_err_t err = cell_send("+QIOPEN:", CELL_CONNECT_MS, "AT+QIOPEN=1,%u,\"%s\",\"127.0.0.1\",0,%u,0",
+                               number, kind, port);
+
+    return cell_reason(err, "+QIOPEN:", 1U);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Read which connection a line is about.
+ *
+ * @param[in] line  The line: +QIURC: "recv",0 or +QSSLURC: "recv",0
+ * @return Its session.
+ */
+static int32_t cell_quectel_session(const char *line)
+{
+    bool tls = (strncmp(line, "+QSSL", 5U) == 0);
+
+    return cell_int(line, 1U) + (tls ? (int32_t)CELL_TCP_TLS : 0);
+}
+
+/*****************************************************************************************************/
+/**
  * @brief Event: bytes have come for a connection.
  *
  * @param[in,out] handle   The commands.
@@ -467,7 +560,7 @@ static void cell_quectel_on_bytes(atc_t *handle, const atc_message_t *message)
 {
     (void)handle;
 
-    cell_tcp_mark(cell_int(message->line, 1U), false);
+    cell_tcp_mark(cell_quectel_session(message->line), false);
 }
 
 /*****************************************************************************************************/
@@ -481,7 +574,36 @@ static void cell_quectel_on_closed(atc_t *handle, const atc_message_t *message)
 {
     (void)handle;
 
-    cell_tcp_mark(cell_int(message->line, 1U), true);
+    cell_tcp_mark(cell_quectel_session(message->line), true);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a client has connected.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QIURC: "incoming",10,11,"10.7.76.34",54091
+ */
+static void cell_quectel_on_client(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_tcp_came(cell_int(message->line, 1U), cell_value(message->line, 3U));
+}
+#endif
+
+#if (CELL_USE_UDP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Event: a packet from anybody.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The bytes, after +QIRD: 4,"10.7.76.34",7687
+ */
+static void cell_quectel_on_packet(atc_t *handle, const atc_message_t *message)
+{
+    cell_tcp_caller(&cell.priv.from, cell_value(message->line, 1U));
+    cell_on_data(handle, message);
 }
 #endif
 

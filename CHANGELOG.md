@@ -29,6 +29,8 @@ version 5".
 
 - TCP connections of your own, up to six at a time, and TLS on every module.
 - UDP, a packet for each call.
+- Being a server: clients connect to a port of yours over TCP, and anybody can send
+  packets to one over UDP.
 - Three ways to power the module: by its PWRKEY, by switching its supply, or by
   itself, as when its button turns the whole device on.
 - `CELL_AUTO_ON`: a module that hangs or restarts is brought back, internet included.

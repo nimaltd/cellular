@@ -22,6 +22,7 @@
 */
 
 #include "cell_priv.h"
+#include <stdio.h>
 #include <string.h>
 
 #if (CELL_USE_TCP != 0)
@@ -43,9 +44,17 @@
 */
 
 static cell_err_t cell_tcp_start(uint8_t *id, const char *host, uint16_t port, bool tls, bool udp);
+static cell_err_t cell_tcp_free(uint8_t *id);
+static bool       cell_tcp_number(uint8_t id);
 static cell_err_t cell_tcp_check(uint8_t id);
+static cell_err_t cell_tcp_put(uint8_t id, const cell_peer_t *to, const void *data, size_t len);
+static cell_err_t cell_tcp_get(uint8_t id, cell_peer_t *from, void *data, uint16_t size, uint16_t *len,
+                               uint32_t timeout_ms);
 static cell_err_t cell_tcp_take(uint8_t id, void *data, uint16_t size);
 static void       cell_tcp_leave(uint8_t id);
+static cell_err_t cell_tcp_next(uint8_t *id, cell_peer_t *from);
+static cell_err_t cell_tcp_stop(void);
+static void       cell_tcp_peer(cell_peer_t *peer, const cell_caller_t *caller);
 
 /*
  * ****************************************************************************************************
@@ -92,55 +101,7 @@ cell_err_t cell_tcp_open(uint8_t *id, const char *host, uint16_t port, bool tls)
  */
 cell_err_t cell_tcp_send(uint8_t id, const void *data, size_t len)
 {
-    const uint8_t *next = data;
-    size_t        left  = len;
-    uint32_t      start = HAL_GetTick();
-    cell_err_t    err   = CELL_ERR_NONE;
-    uint16_t      count;
-
-    assert_param(data != NULL);
-
-    while ((left > 0U) && (err == CELL_ERR_NONE))
-    {
-        count = (left < CELL_TCP_PIECE) ? (uint16_t)left : (uint16_t)CELL_TCP_PIECE;
-        err   = CELL_ERR_MUTEX;
-
-        /* Given back after each piece, so other threads get at the module. */
-        if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
-        {
-            err = cell_tcp_check(id);
-
-            if (err == CELL_ERR_NONE)
-            {
-                err = cell.priv.tcp[id].closed ? CELL_ERR_CLOSED
-                                               : cell_module_tcp_send(id, next, &count);
-
-                if (err != CELL_ERR_NONE)
-                {
-                    err = cell.priv.tcp[id].closed ? CELL_ERR_CLOSED : err;
-                }
-                else if (count > 0U)
-                {
-                    next += count;
-                    left -= count;
-                    start = HAL_GetTick();
-                }
-                else if (!cell_over(start, CELL_SEND_MS))
-                {
-                    /* The module is full, until the network has taken some. */
-                    cell_wait(CELL_ASK_MS);
-                }
-                else
-                {
-                    err = CELL_ERR_TIMEOUT;
-                }
-            }
-
-            osal_mutex_unlock(&cell.priv.mutex);
-        }
-    }
-
-    return err;
+    return cell_tcp_put(id, NULL, data, len);
 }
 
 /*****************************************************************************************************/
@@ -157,39 +118,7 @@ cell_err_t cell_tcp_send(uint8_t id, const void *data, size_t len)
  */
 cell_err_t cell_tcp_receive(uint8_t id, void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms)
 {
-    uint32_t   start = HAL_GetTick();
-    cell_err_t err;
-
-    assert_param(data != NULL);
-    assert_param(len != NULL);
-
-    *len = 0U;
-
-    do
-    {
-        err = CELL_ERR_MUTEX;
-
-        if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
-        {
-            err = (size > 0U) ? cell_tcp_check(id) : CELL_ERR_INVALID;
-
-            if (err == CELL_ERR_NONE)
-            {
-                err  = cell_tcp_take(id, data, size);
-                *len = (err == CELL_ERR_NONE) ? cell.priv.sink_len : 0U;
-            }
-
-            osal_mutex_unlock(&cell.priv.mutex);
-        }
-
-        if ((err == CELL_ERR_TIMEOUT) && (timeout_ms > 0U))
-        {
-            cell_rest();
-        }
-    }
-    while ((err == CELL_ERR_TIMEOUT) && !cell_over(start, timeout_ms));
-
-    return err;
+    return cell_tcp_get(id, NULL, data, size, len, timeout_ms);
 }
 
 /*****************************************************************************************************/
@@ -215,6 +144,98 @@ cell_err_t cell_tcp_close(uint8_t id)
 
         osal_mutex_unlock(&cell.priv.mutex);
     }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Be a server: let clients connect to a port. When the internet was gone they can come again by
+ *        themselves, until this is called with 0.
+ *
+ * @param[in] port  The port, 0 to stop. Close the clients you have before that.
+ * @return CELL_ERR_NONE, CELL_ERR_NETWORK when not on the internet, CELL_ERR_BUSY when it listens
+ *         already, or another CELL_ERR_ value.
+ */
+cell_err_t cell_tcp_listen(uint16_t port)
+{
+    cell_err_t err = CELL_ERR_MUTEX;
+
+    if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
+    {
+        err = cell_begin(port != 0U);
+
+        if (err != CELL_ERR_NONE)
+        {
+            /* As it is. */
+        }
+        else if (port == 0U)
+        {
+            err = cell_tcp_stop();
+        }
+        else if (cell.priv.listen != 0U)
+        {
+            /* One port at a time, as a SIM800 has no more. */
+            err = CELL_ERR_BUSY;
+        }
+        else
+        {
+            cell.priv.listen = port;
+            err              = cell_tcp_serve();
+            cell.priv.listen = (err == CELL_ERR_NONE) ? port : 0U;
+        }
+
+        osal_mutex_unlock(&cell.priv.mutex);
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Take the next client, or wait for one. Not before cell_tcp_listen().
+ *
+ * @param[out] id          The connection, as if you had opened it. Give it back with cell_tcp_close().
+ * @param[out] from        Who it is. NULL when you do not need that.
+ * @param[in]  timeout_ms  How long to wait, 0 for not at all.
+ * @return CELL_ERR_NONE, CELL_ERR_TIMEOUT when nobody came, CELL_ERR_BUSY when somebody waits and all
+ *         CELL_TCP_COUNT are in use, CELL_ERR_NETWORK while the internet is gone, or another CELL_ERR_
+ *         value.
+ */
+cell_err_t cell_tcp_accept(uint8_t *id, cell_peer_t *from, uint32_t timeout_ms)
+{
+    uint32_t   start = HAL_GetTick();
+    cell_err_t err;
+
+    assert_param(id != NULL);
+
+    do
+    {
+        err = CELL_ERR_MUTEX;
+
+        if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
+        {
+            err = cell_begin(true);
+
+            if (err == CELL_ERR_NONE)
+            {
+                err = (cell.priv.listen != 0U) ? cell_tcp_serve() : CELL_ERR_INVALID;
+            }
+
+            if (err == CELL_ERR_NONE)
+            {
+                err = cell_tcp_next(id, from);
+            }
+
+            osal_mutex_unlock(&cell.priv.mutex);
+        }
+
+        if ((err == CELL_ERR_TIMEOUT) && (timeout_ms > 0U))
+        {
+            cell_rest();
+        }
+    }
+    while ((err == CELL_ERR_TIMEOUT) && !cell_over(start, timeout_ms));
 
     return err;
 }
@@ -327,6 +348,74 @@ cell_err_t cell_udp_close(uint8_t id)
 {
     return cell_tcp_close(id);
 }
+
+/*****************************************************************************************************/
+/**
+ * @brief Get ready for packets from anybody, at a port of yours.
+ *
+ * @param[out] id    The connection, for the other calls. Give it back with cell_udp_close().
+ * @param[in]  port  The port.
+ * @return CELL_ERR_NONE, CELL_ERR_NETWORK when not on the internet, CELL_ERR_BUSY when all
+ *         CELL_TCP_COUNT are in use, or another CELL_ERR_ value.
+ */
+cell_err_t cell_udp_listen(uint8_t *id, uint16_t port)
+{
+    cell_err_t err = CELL_ERR_MUTEX;
+
+    assert_param(id != NULL);
+
+    if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
+    {
+        err = cell_tcp_start(id, NULL, port, false, true);
+        osal_mutex_unlock(&cell.priv.mutex);
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send one packet to somebody, such as the one whose packet you got.
+ *
+ * @param[in] id    The connection, from cell_udp_listen().
+ * @param[in] to    Who gets it. An address and not a name.
+ * @param[in] data  The bytes.
+ * @param[in] len   How many, 1 to 1460.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_udp_send_to(uint8_t id, const cell_peer_t *to, const void *data, uint16_t len)
+{
+    bool good;
+
+    assert_param(to != NULL);
+
+    good = (to->port != 0U) && (to->address[0] != '\0') &&
+           (to->address[strspn(to->address, "0123456789.")] == '\0') && (len > 0U) &&
+           (len <= CELL_TCP_PIECE);
+
+    return good ? cell_tcp_put(id, to, data, len) : CELL_ERR_INVALID;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Get a packet, or wait for one, and see who sent it.
+ *
+ * @param[in]  id          The connection, from cell_udp_listen().
+ * @param[out] from        Who sent it, for cell_udp_send_to(). A SIM7600 and an A7670 do not say it, and
+ *                         the address is empty then.
+ * @param[out] data        Where it goes.
+ * @param[in]  size        The room there. Make it that of the longest packet.
+ * @param[out] len         How many bytes came: 1 to size with CELL_ERR_NONE, and 0 otherwise.
+ * @param[in]  timeout_ms  How long to wait, 0 for not at all.
+ * @return CELL_ERR_NONE, CELL_ERR_TIMEOUT when none came, or another CELL_ERR_ value.
+ */
+cell_err_t cell_udp_receive_from(uint8_t id, cell_peer_t *from, void *data, uint16_t size, uint16_t *len,
+                                 uint32_t timeout_ms)
+{
+    assert_param(from != NULL);
+
+    return cell_tcp_get(id, from, data, size, len, timeout_ms);
+}
 #endif
 
 /*****************************************************************************************************/
@@ -349,6 +438,65 @@ void cell_tcp_mark(int32_t session, bool closed)
             cell.priv.tcp[i].closed  = cell.priv.tcp[i].closed || closed;
         }
     }
+
+    if (closed && (session >= 0) && (session < (int32_t)CELL_LINK_COUNT))
+    {
+        /* Or a client that nobody took yet. What it sent is still there. */
+        cell.priv.callers[session].closed = true;
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief A client has connected. It waits for cell_tcp_accept().
+ *
+ * @param[in] number   The number the module gave it.
+ * @param[in] address  Its address and port.
+ */
+void cell_tcp_came(int32_t number, const char *address)
+{
+    uint32_t i;
+
+    for (i = 0U; i < CELL_TCP_COUNT; i++)
+    {
+        if ((int32_t)cell.priv.tcp[i].session == number)
+        {
+            /* The one that had it is over, and closing it now would close the new one. */
+            cell.priv.tcp[i].session = CELL_TCP_GONE;
+            cell.priv.tcp[i].waiting = false;
+            cell.priv.tcp[i].closed  = true;
+        }
+    }
+
+    if ((number >= 0) && (number < (int32_t)CELL_LINK_COUNT))
+    {
+        cell_tcp_caller(&cell.priv.callers[number], address);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Read who it is, address and port.
+ *
+ * @param[out] caller  The other end.
+ * @param[in]  text    Such as 10.7.76.34:7687 or "10.7.76.34",7687, or nothing.
+ */
+void cell_tcp_caller(cell_caller_t *caller, const char *text)
+{
+    static const char digits[] = "0123456789";
+    const char        *next    = text;
+    uint32_t          i;
+
+    for (i = 0U; i < sizeof(caller->address); i++)
+    {
+        next               = &next[strcspn(next, digits)];
+        caller->address[i] = (uint8_t)cell_number(&next, 10U);
+    }
+
+    next           = &next[strcspn(next, digits)];
+    caller->port   = (uint16_t)cell_number(&next, 10U);
+    caller->here   = (*text != '\0');
+    caller->closed = false;
 }
 
 /*****************************************************************************************************/
@@ -364,6 +512,29 @@ void cell_tcp_drop(void)
         cell.priv.tcp[i].waiting = false;
         cell.priv.tcp[i].closed  = true;
     }
+
+    /* The clients too. */
+    memset(cell.priv.callers, 0, sizeof(cell.priv.callers));
+    cell.priv.listens = false;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Let clients come, when the user wants them and the module does not know it. With the mutex.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_NETWORK when not on the internet, or another CELL_ERR_ value.
+ */
+cell_err_t cell_tcp_serve(void)
+{
+    cell_err_t err = cell.data.online ? CELL_ERR_NONE : CELL_ERR_NETWORK;
+
+    if ((err == CELL_ERR_NONE) && !cell.priv.listens)
+    {
+        err               = cell_module_tcp_listen(cell.priv.listen);
+        cell.priv.listens = (err == CELL_ERR_NONE);
+    }
+
+    return err;
 }
 
 #if (CELL_USE_HTTP != 0) || (CELL_USE_FTP != 0) || (CELL_USE_MQTT != 0)
@@ -544,8 +715,8 @@ cell_err_t cell_stream_line(cell_stream_t *stream, char *line, size_t size)
  * @brief Open one that is free. With the mutex.
  *
  * @param[out] id    Which one it is.
- * @param[in]  host  The server's name or address.
- * @param[in]  port  Its port.
+ * @param[in]  host  The server's name or address, NULL for packets from anybody.
+ * @param[in]  port  Its port, or ours.
  * @param[in]  tls   true for an encrypted one.
  * @param[in]  udp   true for UDP.
  * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
@@ -559,7 +730,7 @@ static cell_err_t cell_tcp_start(uint8_t *id, const char *host, uint16_t port, b
     {
         /* As it is. */
     }
-    else if (!cell_plain(host))
+    else if ((host != NULL) ? !cell_plain(host) : (port == 0U))
     {
         err = CELL_ERR_INVALID;
     }
@@ -569,35 +740,92 @@ static cell_err_t cell_tcp_start(uint8_t *id, const char *host, uint16_t port, b
     }
     else
     {
-        while ((i < CELL_TCP_COUNT) && cell.priv.tcp[i].open)
+        /* A client that has just come has one of the numbers. */
+        (void)atc_process(&cell.priv.atc);
+        err = cell_tcp_free(&i);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        cell.priv.tcp[i].tls     = tls;
+        cell.priv.tcp[i].udp     = udp;
+        cell.priv.tcp[i].anybody = (host == NULL);
+
+        err = cell_tcp_number(i) ? cell_module_tcp_open(i, host, port, tls) : CELL_ERR_BUSY;
+        *id = i;
+
+        if (err == CELL_ERR_TIMEOUT)
         {
-            i++;
+            /* The module may still be at it, and its number would not be free. */
+            cell_tcp_leave(i);
         }
 
-        err = CELL_ERR_BUSY;
-
-        if (i < CELL_TCP_COUNT)
-        {
-            /* Open already, so what the module says of it meanwhile finds it. */
-            memset(&cell.priv.tcp[i], 0, sizeof(cell.priv.tcp[i]));
-            cell.priv.tcp[i].open = true;
-            cell.priv.tcp[i].tls  = tls;
-            cell.priv.tcp[i].udp  = udp;
-
-            err = cell_module_tcp_open(i, host, port, tls);
-            *id = i;
-
-            if (err == CELL_ERR_TIMEOUT)
-            {
-                /* The module may still be at it, and its number would not be free. */
-                cell_tcp_leave(i);
-            }
-
-            cell.priv.tcp[i].open = (err == CELL_ERR_NONE);
-        }
+        cell.priv.tcp[i].open = (err == CELL_ERR_NONE);
     }
 
     return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Find one that is free, and make it somebody's.
+ *
+ * @param[out] id  Which one it is.
+ * @return CELL_ERR_NONE, or CELL_ERR_BUSY when all are in use.
+ */
+static cell_err_t cell_tcp_free(uint8_t *id)
+{
+    cell_err_t err = CELL_ERR_BUSY;
+    uint8_t    i   = 0U;
+
+    while ((i < CELL_TCP_COUNT) && cell.priv.tcp[i].open)
+    {
+        i++;
+    }
+
+    if (i < CELL_TCP_COUNT)
+    {
+        /* Open already, so what the module says of it from now on finds it. */
+        memset(&cell.priv.tcp[i], 0, sizeof(cell.priv.tcp[i]));
+        cell.priv.tcp[i].open = true;
+
+        *id = i;
+        err = CELL_ERR_NONE;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Give a connection its number in the module. It is its own, unless a client has that: those get
+ *        theirs from the module.
+ *
+ * @param[in] id  The connection.
+ * @return true, or false when all numbers are in use.
+ */
+static bool cell_tcp_number(uint8_t id)
+{
+    bool     used = true;
+    uint8_t  number;
+    uint32_t tries;
+    uint32_t i;
+
+    for (tries = 0U; (tries < CELL_LINK_COUNT) && used; tries++)
+    {
+        number = (uint8_t)((id + tries) % CELL_LINK_COUNT);
+        used   = cell.priv.callers[number].here;
+
+        for (i = 0U; i < CELL_TCP_COUNT; i++)
+        {
+            used = used || ((i != id) && cell.priv.tcp[i].open &&
+                            ((cell.priv.tcp[i].session % CELL_TCP_TLS) == number));
+        }
+
+        cell.priv.tcp[id].session = number;
+    }
+
+    return !used;
 }
 
 /*****************************************************************************************************/
@@ -615,6 +843,132 @@ static cell_err_t cell_tcp_check(uint8_t id)
     {
         err = CELL_ERR_INVALID;
     }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send bytes, a piece at a time.
+ *
+ * @param[in] id    The connection.
+ * @param[in] to    Who gets them, NULL for the server it was opened for.
+ * @param[in] data  The bytes.
+ * @param[in] len   How many.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_tcp_put(uint8_t id, const cell_peer_t *to, const void *data, size_t len)
+{
+    const uint8_t *next = data;
+    size_t        left  = len;
+    uint32_t      start = HAL_GetTick();
+    cell_err_t    err   = CELL_ERR_NONE;
+    uint16_t      count;
+
+    assert_param(data != NULL);
+
+    while ((left > 0U) && (err == CELL_ERR_NONE))
+    {
+        count = (left < CELL_TCP_PIECE) ? (uint16_t)left : (uint16_t)CELL_TCP_PIECE;
+        err   = CELL_ERR_MUTEX;
+
+        /* Given back after each piece, so other threads get at the module. */
+        if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
+        {
+            err = cell_tcp_check(id);
+
+            if ((err == CELL_ERR_NONE) && (cell.priv.tcp[id].anybody != (to != NULL)))
+            {
+                /* It has no server, or one only. */
+                err = CELL_ERR_INVALID;
+            }
+
+            if (err == CELL_ERR_NONE)
+            {
+                err = cell.priv.tcp[id].closed ? CELL_ERR_CLOSED
+                                               : cell_module_tcp_send(id, to, next, &count);
+
+                if (err != CELL_ERR_NONE)
+                {
+                    err = cell.priv.tcp[id].closed ? CELL_ERR_CLOSED : err;
+                }
+                else if (count > 0U)
+                {
+                    next += count;
+                    left -= count;
+                    start = HAL_GetTick();
+                }
+                else if (!cell_over(start, CELL_SEND_MS))
+                {
+                    /* The module is full, until the network has taken some. */
+                    cell_wait(CELL_ASK_MS);
+                }
+                else
+                {
+                    err = CELL_ERR_TIMEOUT;
+                }
+            }
+
+            osal_mutex_unlock(&cell.priv.mutex);
+        }
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the bytes there are, or wait for some.
+ *
+ * @param[in]  id          The connection.
+ * @param[out] from        Who sent them, as far as the module says so. NULL when nobody asks.
+ * @param[out] data        Where they go.
+ * @param[in]  size        The room there.
+ * @param[out] len         How many came: 1 to size with CELL_ERR_NONE, and 0 otherwise.
+ * @param[in]  timeout_ms  How long to wait for the first one, 0 for not at all.
+ * @return CELL_ERR_NONE, CELL_ERR_TIMEOUT when none came, or another CELL_ERR_ value.
+ */
+static cell_err_t cell_tcp_get(uint8_t id, cell_peer_t *from, void *data, uint16_t size, uint16_t *len,
+                               uint32_t timeout_ms)
+{
+    uint32_t   start = HAL_GetTick();
+    cell_err_t err;
+
+    assert_param(data != NULL);
+    assert_param(len != NULL);
+
+    *len = 0U;
+
+    do
+    {
+        err = CELL_ERR_MUTEX;
+
+        if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
+        {
+            err = (size > 0U) ? cell_tcp_check(id) : CELL_ERR_INVALID;
+
+            if (err == CELL_ERR_NONE)
+            {
+                cell.priv.from.here = false;
+
+                err  = cell_tcp_take(id, data, size);
+                *len = (err == CELL_ERR_NONE) ? cell.priv.sink_len : 0U;
+
+                if (from != NULL)
+                {
+                    cell_tcp_peer(from, &cell.priv.from);
+                }
+            }
+
+            osal_mutex_unlock(&cell.priv.mutex);
+        }
+
+        if ((err == CELL_ERR_TIMEOUT) && (timeout_ms > 0U))
+        {
+            cell_rest();
+        }
+    }
+    while ((err == CELL_ERR_TIMEOUT) && !cell_over(start, timeout_ms));
 
     return err;
 }
@@ -683,12 +1037,119 @@ static void cell_tcp_leave(uint8_t id)
 {
     uint16_t error = cell.data.error;
 
-    /* Without the internet the module has none left. */
-    if (cell.data.online)
+    /* Without the internet the module has none left, and one whose number is another's by now is over. */
+    if (cell.data.online && (cell.priv.tcp[id].session != CELL_TCP_GONE))
     {
         /* It may refuse, for one that the other end has closed. The user asks for another reason. */
         (void)cell_module_tcp_close(id);
         cell.data.error = error;
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Make the next client that waits a connection.
+ *
+ * @param[out] id    Which one it is.
+ * @param[out] from  Who it is. NULL when nobody asks.
+ * @return CELL_ERR_NONE, CELL_ERR_TIMEOUT when there is none, or CELL_ERR_BUSY without a free connection.
+ */
+static cell_err_t cell_tcp_next(uint8_t *id, cell_peer_t *from)
+{
+    cell_err_t    err    = CELL_ERR_TIMEOUT;
+    cell_caller_t *caller = NULL;
+    uint8_t       number = 0U;
+    uint8_t       i      = 0U;
+
+    /* The line that says that one has come may be in already. */
+    (void)atc_process(&cell.priv.atc);
+
+    while ((number < CELL_LINK_COUNT) && !cell.priv.callers[number].here)
+    {
+        number++;
+    }
+
+    if (number < CELL_LINK_COUNT)
+    {
+        /* Without a free one it goes on waiting. */
+        caller = &cell.priv.callers[number];
+        err    = cell_tcp_free(&i);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* It may have sent something, and even closed after that. */
+        cell.priv.tcp[i].session = number;
+        cell.priv.tcp[i].waiting = true;
+        cell.priv.tcp[i].closed  = caller->closed;
+
+        if (from != NULL)
+        {
+            cell_tcp_peer(from, caller);
+        }
+
+        caller->here = false;
+        *id          = i;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Let no more clients come.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_tcp_stop(void)
+{
+    cell_err_t err;
+    uint8_t    id;
+
+    /* Those nobody took are turned away. Some modules do not stop while they have any. */
+    do
+    {
+        err = cell_tcp_next(&id, NULL);
+
+        if (err == CELL_ERR_NONE)
+        {
+            cell_tcp_leave(id);
+            cell.priv.tcp[id].open = false;
+        }
+    }
+    while (err == CELL_ERR_NONE);
+
+    if (err == CELL_ERR_TIMEOUT)
+    {
+        /* There are none left. */
+        err = cell.priv.listens ? cell_module_tcp_listen(0U) : CELL_ERR_NONE;
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        cell.priv.listen  = 0U;
+        cell.priv.listens = false;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Write who it is as the user wants it.
+ *
+ * @param[out] peer    The other end.
+ * @param[in]  caller  The same, as short as it gets.
+ */
+static void cell_tcp_peer(cell_peer_t *peer, const cell_caller_t *caller)
+{
+    memset(peer, 0, sizeof(*peer));
+
+    if (caller->here)
+    {
+        (void)snprintf(peer->address, sizeof(peer->address), "%u.%u.%u.%u", caller->address[0],
+                       caller->address[1], caller->address[2], caller->address[3]);
+        peer->port = caller->port;
     }
 }
 
