@@ -244,8 +244,8 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
     }
     else
     {
-        err = cell_send("+QIOPEN:", CELL_CONNECT_MS, "AT+QIOPEN=1,%u,\"TCP\",\"%s\",%u,0,0", id, host,
-                        port);
+        err = cell_send("+QIOPEN:", CELL_CONNECT_MS, "AT+QIOPEN=1,%u,\"%s\",\"%s\",%u,0,0", id,
+                        cell.priv.tcp[id].udp ? "UDP" : "TCP", host, port);
         err = cell_reason(err, "+QIOPEN:", 1U);
     }
 

@@ -45,6 +45,7 @@
 #define FAKE_FILE_SIZE          10240U
 #define FAKE_PLACES             20U     /* Of the SIM card.                           */
 #define FAKE_SENT               8U
+#define FAKE_ADDRESS            "203.0.113.7"   /* Where every name leads to.         */
 
 /* Which module it is, for tests of what only some of them do. */
 #define IS_SIM800               (CELL_MODULE == CELL_MODULE_SIM800)
@@ -64,10 +65,12 @@ typedef struct
 {
     bool     open;          /* The module has it.                         */
     bool     tls;           /* Encrypted.                                 */
+    bool     udp;           /* Packets.                                   */
     bool     over;          /* The server has closed it.                  */
     bool     told;          /* The module has said that bytes are there.  */
     char     host[64];
     uint32_t port;
+    uint32_t local;         /* The port at this end, where it is told.    */
     uint8_t  in[24000];     /* From the server, not read yet.             */
     uint32_t in_len;
 

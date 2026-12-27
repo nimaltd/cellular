@@ -92,6 +92,13 @@
 #error "CELL_USE_HTTP, CELL_USE_FTP and CELL_USE_MQTT need CELL_USE_TCP"
 #endif
 
+/* Newer than the others. A cell_config.h from before it has none, and goes on without. */
+#ifndef CELL_USE_UDP
+#define CELL_USE_UDP            0
+#elif (CELL_USE_UDP != 0) && (CELL_USE_TCP == 0)
+#error "CELL_USE_UDP needs CELL_USE_TCP"
+#endif
+
 #if (CELL_USE_SMS != 0)
 #ifndef CELL_SMS_SIZE
 #error "CELL_SMS_SIZE is not defined. Add it to cell_config.h"
@@ -117,7 +124,7 @@
 #define CELL_MEMORY_MIN         256U
 #endif
 
-/** Connections at a time. FTP takes two, HTTP and MQTT one each. */
+/** Connections at a time, TCP and UDP together. FTP takes two, HTTP and MQTT one each. */
 #define CELL_TCP_COUNT          6U
 
 /** Room for a phone number, or a name in its place, with its end. */
@@ -331,6 +338,7 @@ typedef struct
 {
     bool     open;    /**< It is somebody's.                                      */
     bool     tls;     /**< Encrypted.                                             */
+    bool     udp;     /**< Packets, not TCP.                                      */
     bool     waiting; /**< The module has bytes for it, or may have.              */
     bool     closed;  /**< The other end closed it.                               */
     uint8_t  session; /**< Its number in the module, when that is another.        */
@@ -677,6 +685,32 @@ cell_err_t cell_tcp_close(uint8_t id);
  * @brief Say who has to have signed the certificate of a server, for TLS from here on.
  */
 cell_err_t cell_tls_trust(const char *certificate);
+#endif
+
+#if (CELL_USE_UDP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Get ready to exchange packets with a server.
+ */
+cell_err_t cell_udp_open(uint8_t *id, const char *host, uint16_t port);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send one packet.
+ */
+cell_err_t cell_udp_send(uint8_t id, const void *data, uint16_t len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get a packet, or wait for one.
+ */
+cell_err_t cell_udp_receive(uint8_t id, void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms);
+
+/*****************************************************************************************************/
+/**
+ * @brief Be done with it.
+ */
+cell_err_t cell_udp_close(uint8_t id);
 #endif
 
 #if (CELL_USE_HTTP != 0)

@@ -12,9 +12,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 atc=$(cd "${ATC:-$root/atc}" && pwd)
 osal=$(cd "${OSAL:-$root/osal}" && pwd)
 
-parts=${PARTS-SMS CALL TCP HTTP FTP MQTT FILE AUDIO}
+parts=${PARTS-SMS CALL TCP UDP HTTP FTP MQTT FILE AUDIO}
 uses=
-for part in SMS CALL TCP HTTP FTP MQTT FILE AUDIO; do
+for part in SMS CALL TCP UDP HTTP FTP MQTT FILE AUDIO; do
     case " $parts " in
         *" $part "*) uses="$uses -DCELL_USE_$part=1" ;;
         *)           uses="$uses -DCELL_USE_$part=0" ;;

@@ -22,6 +22,7 @@
 */
 
 #include "cell_priv.h"
+#include <stdio.h>
 #include <string.h>
 
 #if (CELL_MODULE == CELL_MODULE_SIM7600) || (CELL_MODULE == CELL_MODULE_A7670)
@@ -39,8 +40,26 @@
 /* The file of cell_tls_trust(). */
 #define CELL_SIM7600_TRUST      "cell_ca.pem"
 
+/* The first of the ports the packets of UDP leave from. Each connection needs its own, and the module
+   picks none. */
+#define CELL_SIM7600_UDP_PORT   50000U
+
+/* Room for ,"255.255.255.255",65535 and its end. */
+#define CELL_SIM7600_PEER_SIZE  25U
+
 /* An OK that comes after the end of a command on some firmware. */
 #define CELL_SIM7600_LATE_MS    100U
+
+/*
+ * ****************************************************************************************************
+ * Global variables
+ * ****************************************************************************************************
+*/
+
+#if (CELL_USE_UDP != 0)
+/* Where the packets of each connection go, as AT+CIPSEND wants it every time. */
+static char cell_sim7600_peer[CELL_TCP_COUNT][CELL_SIM7600_PEER_SIZE];
+#endif
 
 /*
  * ****************************************************************************************************
@@ -48,6 +67,9 @@
  * ****************************************************************************************************
 */
 
+#if (CELL_USE_UDP != 0)
+static cell_err_t cell_sim7600_udp_open(uint8_t id, const char *host, uint16_t port);
+#endif
 #if (CELL_USE_TCP != 0)
 static cell_err_t cell_sim7600_tls_open(uint8_t id, const char *host, uint16_t port);
 static bool       cell_sim7600_tls_used(uint8_t session);
@@ -235,6 +257,12 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
     {
         err = cell_sim7600_tls_open(id, host, port);
     }
+#if (CELL_USE_UDP != 0)
+    else if (cell.priv.tcp[id].udp)
+    {
+        err = cell_sim7600_udp_open(id, host, port);
+    }
+#endif
     else
     {
         cell.priv.tcp[id].session = id;
@@ -258,8 +286,13 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
 cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len)
 {
     uint8_t    session = cell.priv.tcp[id].session;
+    const char *peer   = "";
     cell_err_t err;
     int32_t    count;
+
+#if (CELL_USE_UDP != 0)
+    peer = cell.priv.tcp[id].udp ? cell_sim7600_peer[id] : peer;
+#endif
 
     if (cell.priv.tcp[id].tls)
     {
@@ -269,7 +302,8 @@ cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len)
     }
     else
     {
-        err = cell_send_data(data, *len, "+CIPSEND:", CELL_SEND_MS, "AT+CIPSEND=%u,%u", session, *len);
+        err = cell_send_data(data, *len, "+CIPSEND:", CELL_SEND_MS, "AT+CIPSEND=%u,%u%s", session, *len,
+                             peer);
 
         /* +CIPSEND: 0,1460,1460 has what was asked, then what was taken. That can be less. */
         count = cell_int(cell_find("+CIPSEND:"), 2U);
@@ -468,6 +502,48 @@ cell_err_t cell_module_stop(bool recording)
  * Private function implementations
  * ****************************************************************************************************
 */
+
+#if (CELL_USE_UDP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Get ready to exchange packets with a server.
+ *
+ * @param[in] id    The connection.
+ * @param[in] host  The server.
+ * @param[in] port  Its port.
+ * @return CELL_ERR_NONE, CELL_ERR_REFUSED when the name is not known, or another CELL_ERR_ value.
+ */
+static cell_err_t cell_sim7600_udp_open(uint8_t id, const char *host, uint16_t port)
+{
+    char       found[16];
+    const char *address = host;
+    size_t     len      = strspn(host, "0123456789.");
+    cell_err_t err      = CELL_ERR_NONE;
+
+    cell.priv.tcp[id].session = id;
+
+    if ((host[len] != '\0') || (len >= sizeof(found)))
+    {
+        /* Not an address, and a packet needs one. */
+        err     = cell_send("+CDNSGIP:", CELL_CONNECT_MS, "AT+CDNSGIP=\"%s\"", host);
+        err     = cell_reason(err, "+CDNSGIP: 0", 1U);
+        address = found;
+        cell_text(cell_find("+CDNSGIP:"), 2U, found, sizeof(found));
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        (void)snprintf(cell_sim7600_peer[id], sizeof(cell_sim7600_peer[id]), ",\"%s\",%u", address,
+                       port);
+
+        err = cell_send("+CIPOPEN:", CELL_CONNECT_MS, "AT+CIPOPEN=%u,\"UDP\",,,%u", id,
+                        CELL_SIM7600_UDP_PORT + id);
+        err = cell_reason(err, "+CIPOPEN:", 1U);
+    }
+
+    return err;
+}
+#endif
 
 #if (CELL_USE_TCP != 0)
 /*****************************************************************************************************/

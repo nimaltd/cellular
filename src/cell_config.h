@@ -58,10 +58,11 @@
 #define CELL_AUTO_ON            1
 
 /* What you need, 1 or 0. What is 0 is not compiled, and takes no flash and no RAM.
-   HTTP, FTP and MQTT go through TCP and need it. */
+   UDP, HTTP, FTP and MQTT use the connections of TCP and need it. */
 #define CELL_USE_SMS            1
 #define CELL_USE_CALL           1
 #define CELL_USE_TCP            1
+#define CELL_USE_UDP            1
 #define CELL_USE_HTTP           1
 #define CELL_USE_FTP            1
 #define CELL_USE_MQTT           1

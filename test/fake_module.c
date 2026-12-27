@@ -447,20 +447,34 @@ static void server_given(void)
 }
 
 /* A new connection, with 0 or the reason there is none. */
-static uint32_t connect_to(uint32_t id, const char *host, uint32_t port, bool tls)
+static uint32_t connect_to(uint32_t id, const char *host, uint32_t port, bool tls, bool udp)
 {
     fake_connection_t *connection = &fake.connections[id];
 
     TEST_ASSERT_FALSE_MESSAGE(connection->open, "a number that is in use");
     TEST_ASSERT_TRUE_MESSAGE(fake.gives || IS_QUECTEL || tls, "bytes would come without being asked for");
+    TEST_ASSERT_FALSE_MESSAGE(tls && udp, "packets are never encrypted");
     memset(connection, 0, sizeof(*connection));
     connection->open = (fake.refuse == 0U) || IS_QUECTEL;
     connection->tls  = tls;
+    connection->udp  = udp;
     connection->port = port;
     (void)snprintf(connection->host, sizeof(connection->host), "%s", host);
 
     return fake.refuse;
 }
+
+#if !IS_SIM7600
+/* TCP or UDP, and nothing else. */
+static bool is_udp(const char *kind)
+{
+    bool udp = (strcmp(kind, "UDP") == 0);
+
+    TEST_ASSERT_TRUE_MESSAGE(udp || (strcmp(kind, "TCP") == 0), "neither TCP nor UDP");
+
+    return udp;
+}
+#endif
 
 /*
  * ****************************************************************************************************
@@ -723,6 +737,7 @@ static bool obey_module(void)
     unsigned    b;
     unsigned    c;
     char        text[64];
+    char        kind[4];
     fake_file_t *file;
 
     if (is_one(good) || is("AT+CSTT=\"") || is("AT+SAPBR=3,1,\"") || is("AT+CNTP=\""))
@@ -794,7 +809,7 @@ static bool obey_module(void)
 
         ends(!fake.firmware_old);
     }
-    else if (sscanf(told, "AT+CIPSTART=%u,\"TCP\",\"%63[^\"]\",%u", &a, text, &b) == 3)
+    else if (sscanf(told, "AT+CIPSTART=%u,\"%3s\",\"%63[^\"]\",%u", &a, kind, text, &b) == 4)
     {
         TEST_ASSERT_TRUE(a <= 5U);
         ends(fake.online);
@@ -802,7 +817,8 @@ static bool obey_module(void)
         if (fake.online)
         {
             slowly();
-            line("%u, CONNECT %s", a, (connect_to(a, text, b, fake.tls_on) == 0U) ? "OK" : "FAIL");
+            b = connect_to(a, text, b, fake.tls_on, is_udp(kind));
+            line("%u, CONNECT %s", a, (b == 0U) ? "OK" : "FAIL");
         }
     }
     else if (sscanf(told, "AT+CIPSEND=%u,%u", &a, &b) == 2)
@@ -934,6 +950,7 @@ static bool obey_module(void)
     unsigned    b;
     unsigned    c;
     char        text[64];
+    char        kind[4] = "TCP";
     fake_file_t *file;
 
     if (is_one(good) || is("AT+QICSGP=1,1,\""))
@@ -982,7 +999,7 @@ static bool obey_module(void)
     {
         ends(fake_file(text, false) != NULL);
     }
-    else if ((sscanf(told, "AT+QIOPEN=1,%u,\"TCP\",\"%63[^\"]\",%u,0,0", &a, text, &b) == 3) ||
+    else if ((sscanf(told, "AT+QIOPEN=1,%u,\"%3s\",\"%63[^\"]\",%u,0,0", &a, kind, text, &b) == 4) ||
              (sscanf(told, "AT+QSSLOPEN=1,1,%u,\"%63[^\"]\",%u,0", &a, text, &b) == 3))
     {
         TEST_ASSERT_TRUE(a <= 11U);
@@ -991,7 +1008,8 @@ static bool obey_module(void)
         if (fake.online)
         {
             slowly();
-            line("+%s: %u,%lu", tls ? "QSSLOPEN" : "QIOPEN", a, (unsigned long)connect_to(a, text, b, tls));
+            b = connect_to(a, text, b, tls, is_udp(kind));
+            line("+%s: %u,%u", tls ? "QSSLOPEN" : "QIOPEN", a, b);
         }
     }
     else if ((sscanf(told, "AT+QISEND=%u,%u", &a, &b) == 2) ||
@@ -1211,11 +1229,49 @@ static bool obey_module(void)
         if (fake.online)
         {
             slowly();
-            line("+CIPOPEN: %u,%lu", a, (unsigned long)connect_to(a, text, b, false));
+            line("+CIPOPEN: %u,%lu", a, (unsigned long)connect_to(a, text, b, false, false));
         }
+    }
+    else if (sscanf(told, "AT+CIPOPEN=%u,\"UDP\",,,%u", &a, &b) == 2)
+    {
+        TEST_ASSERT_TRUE(a < TLS_FIRST);
+
+        for (c = 0U; c < TLS_FIRST; c++)
+        {
+            TEST_ASSERT_FALSE_MESSAGE(fake.connections[c].open && (fake.connections[c].local == b),
+                                      "a port that is in use");
+        }
+
+        /* The other way round than with TCP: the OK comes last. */
+        if (fake.online)
+        {
+            line("+CIPOPEN: %u,%lu", a, (unsigned long)connect_to(a, "", 0U, false, true));
+            fake.connections[a].local = b;
+        }
+
+        ends(fake.online && (fake.refuse == 0U));
+    }
+    else if (sscanf(told, "AT+CDNSGIP=\"%63[^\"]\"", text) == 1)
+    {
+        slowly();
+        line("+CDNSGIP: 1,\"%s\",\"" FAKE_ADDRESS "\"", text);
+        ends(true);
     }
     else if (sscanf(told, "AT+CIPSEND=%u,%u", &a, &b) == 2)
     {
+        /* Packets need an address each time, and TCP knows its own. */
+        done = (sscanf(told, "AT+CIPSEND=%u,%u,\"%15[0-9.]\",%u", &a, &b, text, &c) == 4);
+        TEST_ASSERT_EQUAL_MESSAGE(done, strchr(told, '"') != NULL, "not an address");
+        TEST_ASSERT_EQUAL(done, fake.connections[a].udp);
+
+        if (done)
+        {
+            (void)snprintf(fake.connections[a].host, sizeof(fake.connections[a].host), "%s", text);
+            fake.connections[a].port = c;
+        }
+
+        done = true;
+
         if (fake.connections[a].open)
         {
             TEST_ASSERT_TRUE((b > 0U) && (b <= 1500U));
@@ -1262,8 +1318,19 @@ static bool obey_module(void)
     }
     else if (sscanf(told, "AT+CIPCLOSE=%u", &a) == 1)
     {
-        ends(fake.connections[a].open);
+        /* The other way round again. */
+        if (!fake.connections[a].udp)
+        {
+            ends(fake.connections[a].open);
+        }
+
         line("+CIPCLOSE: %u,%u", a, fake.connections[a].open ? 0U : 4U);
+
+        if (fake.connections[a].udp)
+        {
+            ends(fake.connections[a].open);
+        }
+
         fake.connections[a].open = false;
     }
     else if (is_all("AT+CCHSET=1,1"))
@@ -1311,7 +1378,7 @@ static bool obey_module(void)
         if (fake.online)
         {
             slowly();
-            line("+CCHOPEN: %u,%lu", a, (unsigned long)connect_to(TLS_FIRST + a, text, b, true));
+            line("+CCHOPEN: %u,%lu", a, (unsigned long)connect_to(TLS_FIRST + a, text, b, true, false));
         }
     }
     else if (sscanf(told, "AT+CCHSEND=%u,%u", &a, &b) == 2)

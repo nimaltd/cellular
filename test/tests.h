@@ -103,6 +103,7 @@ void run_core(void);
 void run_sms(void);
 void run_call(void);
 void run_tcp(void);
+void run_udp(void);
 void run_http(void);
 void run_ftp(void);
 void run_mqtt(void);

@@ -55,7 +55,8 @@ function(cell_suite name)
 endfunction()
 
 # The first line is the guard of cell_config.h, so that file is skipped and the settings
-# are those of the build.
+# are those of the build. CELL_USE_UDP is left out where nothing is on, as it is in a
+# cell_config.h from before there was one.
 function(cell_suite_with name module power auto rtos use mqtt_size)
     cell_suite(${name}
         CELL_CONFIG_H
@@ -68,6 +69,7 @@ function(cell_suite_with name module power auto rtos use mqtt_size)
         CELL_USE_SMS=${use}
         CELL_USE_CALL=${use}
         CELL_USE_TCP=${use}
+        $<${use}:CELL_USE_UDP=1>
         CELL_USE_HTTP=${use}
         CELL_USE_FTP=${use}
         CELL_USE_MQTT=${use}

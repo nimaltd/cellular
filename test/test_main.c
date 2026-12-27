@@ -166,6 +166,9 @@ int main(void)
 #if (CELL_USE_TCP != 0)
     run_tcp();
 #endif
+#if (CELL_USE_UDP != 0)
+    run_udp();
+#endif
 #if (CELL_USE_HTTP != 0)
     run_http();
 #endif

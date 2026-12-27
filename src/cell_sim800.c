@@ -304,7 +304,8 @@ cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, boo
         (void)snprintf(expect, sizeof(expect), "%u<,>CONNECT OK|%u<,>CONNECT FAIL|%u<,>CLOSED", id, id,
                        id);
 
-        err = cell_send(expect, CELL_CONNECT_MS, "AT+CIPSTART=%u,\"TCP\",\"%s\",%u", id, host, port);
+        err = cell_send(expect, CELL_CONNECT_MS, "AT+CIPSTART=%u,\"%s\",\"%s\",%u", id,
+                        cell.priv.tcp[id].udp ? "UDP" : "TCP", host, port);
 
         if ((err == CELL_ERR_ERROR) && (strstr(cell.priv.answer, "ERROR") == NULL))
         {

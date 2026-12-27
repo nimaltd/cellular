@@ -1,6 +1,6 @@
 /**
  * @file        cell_tcp.c
- * @brief       Connections over TCP, plain or with TLS.
+ * @brief       Connections over TCP, plain or with TLS, and packets over UDP.
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com
@@ -42,6 +42,7 @@
  * ****************************************************************************************************
 */
 
+static cell_err_t cell_tcp_start(uint8_t *id, const char *host, uint16_t port, bool tls, bool udp);
 static cell_err_t cell_tcp_check(uint8_t id);
 static cell_err_t cell_tcp_take(uint8_t id, void *data, uint16_t size);
 static void       cell_tcp_leave(uint8_t id);
@@ -66,56 +67,13 @@ static void       cell_tcp_leave(uint8_t id);
 cell_err_t cell_tcp_open(uint8_t *id, const char *host, uint16_t port, bool tls)
 {
     cell_err_t err = CELL_ERR_MUTEX;
-    uint8_t    i   = 0U;
 
     assert_param(id != NULL);
     assert_param(host != NULL);
 
     if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
     {
-        err = cell_begin(true);
-
-        if (err != CELL_ERR_NONE)
-        {
-            /* As it is. */
-        }
-        else if (!cell_plain(host))
-        {
-            err = CELL_ERR_INVALID;
-        }
-        else if (!cell.data.online)
-        {
-            err = CELL_ERR_NETWORK;
-        }
-        else
-        {
-            while ((i < CELL_TCP_COUNT) && cell.priv.tcp[i].open)
-            {
-                i++;
-            }
-
-            err = CELL_ERR_BUSY;
-
-            if (i < CELL_TCP_COUNT)
-            {
-                /* Open already, so what the module says of it meanwhile finds it. */
-                memset(&cell.priv.tcp[i], 0, sizeof(cell.priv.tcp[i]));
-                cell.priv.tcp[i].open = true;
-                cell.priv.tcp[i].tls  = tls;
-
-                err = cell_module_tcp_open(i, host, port, tls);
-                *id = i;
-
-                if (err == CELL_ERR_TIMEOUT)
-                {
-                    /* The module may still be at it, and its number would not be free. */
-                    cell_tcp_leave(i);
-                }
-
-                cell.priv.tcp[i].open = (err == CELL_ERR_NONE);
-            }
-        }
-
+        err = cell_tcp_start(id, host, port, tls, false);
         osal_mutex_unlock(&cell.priv.mutex);
     }
 
@@ -299,6 +257,77 @@ cell_err_t cell_tls_trust(const char *certificate)
 
     return err;
 }
+
+#if (CELL_USE_UDP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Get ready to exchange packets with a server. It is not asked whether it is there.
+ *
+ * @param[out] id    The connection, for the other calls. Give it back with cell_udp_close().
+ * @param[in]  host  The server's name or address.
+ * @param[in]  port  Its port.
+ * @return CELL_ERR_NONE, CELL_ERR_NETWORK when not on the internet, CELL_ERR_BUSY when all
+ *         CELL_TCP_COUNT are in use, or another CELL_ERR_ value.
+ */
+cell_err_t cell_udp_open(uint8_t *id, const char *host, uint16_t port)
+{
+    cell_err_t err = CELL_ERR_MUTEX;
+
+    assert_param(id != NULL);
+    assert_param(host != NULL);
+
+    if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
+    {
+        err = cell_tcp_start(id, host, port, false, true);
+        osal_mutex_unlock(&cell.priv.mutex);
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send one packet. It is on its way by the time it returns, and nobody says whether it arrives.
+ *
+ * @param[in] id    The connection.
+ * @param[in] data  The bytes.
+ * @param[in] len   How many, 1 to 1460.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_udp_send(uint8_t id, const void *data, uint16_t len)
+{
+    /* What fits into one command goes out as one packet. */
+    return ((len > 0U) && (len <= CELL_TCP_PIECE)) ? cell_tcp_send(id, data, len) : CELL_ERR_INVALID;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Get a packet, or wait for one.
+ *
+ * @param[in]  id          The connection.
+ * @param[out] data        Where it goes.
+ * @param[in]  size        The room there. Make it that of the longest packet.
+ * @param[out] len         How many bytes came: 1 to size with CELL_ERR_NONE, and 0 otherwise.
+ * @param[in]  timeout_ms  How long to wait, 0 for not at all.
+ * @return CELL_ERR_NONE, CELL_ERR_TIMEOUT when none came, or another CELL_ERR_ value.
+ */
+cell_err_t cell_udp_receive(uint8_t id, void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms)
+{
+    return cell_tcp_receive(id, data, size, len, timeout_ms);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Be done with it.
+ *
+ * @param[in] id  The connection.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_udp_close(uint8_t id)
+{
+    return cell_tcp_close(id);
+}
+#endif
 
 /*****************************************************************************************************/
 /**
@@ -509,6 +538,67 @@ cell_err_t cell_stream_line(cell_stream_t *stream, char *line, size_t size)
  * Private function implementations
  * ****************************************************************************************************
 */
+
+/*****************************************************************************************************/
+/**
+ * @brief Open one that is free. With the mutex.
+ *
+ * @param[out] id    Which one it is.
+ * @param[in]  host  The server's name or address.
+ * @param[in]  port  Its port.
+ * @param[in]  tls   true for an encrypted one.
+ * @param[in]  udp   true for UDP.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_tcp_start(uint8_t *id, const char *host, uint16_t port, bool tls, bool udp)
+{
+    cell_err_t err = cell_begin(true);
+    uint8_t    i   = 0U;
+
+    if (err != CELL_ERR_NONE)
+    {
+        /* As it is. */
+    }
+    else if (!cell_plain(host))
+    {
+        err = CELL_ERR_INVALID;
+    }
+    else if (!cell.data.online)
+    {
+        err = CELL_ERR_NETWORK;
+    }
+    else
+    {
+        while ((i < CELL_TCP_COUNT) && cell.priv.tcp[i].open)
+        {
+            i++;
+        }
+
+        err = CELL_ERR_BUSY;
+
+        if (i < CELL_TCP_COUNT)
+        {
+            /* Open already, so what the module says of it meanwhile finds it. */
+            memset(&cell.priv.tcp[i], 0, sizeof(cell.priv.tcp[i]));
+            cell.priv.tcp[i].open = true;
+            cell.priv.tcp[i].tls  = tls;
+            cell.priv.tcp[i].udp  = udp;
+
+            err = cell_module_tcp_open(i, host, port, tls);
+            *id = i;
+
+            if (err == CELL_ERR_TIMEOUT)
+            {
+                /* The module may still be at it, and its number would not be free. */
+                cell_tcp_leave(i);
+            }
+
+            cell.priv.tcp[i].open = (err == CELL_ERR_NONE);
+        }
+    }
+
+    return err;
+}
 
 /*****************************************************************************************************/
 /**

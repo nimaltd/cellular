@@ -4,7 +4,7 @@
 [![Stars](https://img.shields.io/github/stars/nimaltd/cellular?style=social)](https://github.com/nimaltd/cellular)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE.md)
 
-2G and 4G modules for STM32: SMS, calls, TCP, TLS, HTTP, FTP and MQTT, written in C for the STM32 HAL.
+2G and 4G modules for STM32: SMS, calls, TCP, TLS, UDP, HTTP, FTP and MQTT, written in C for the STM32 HAL.
 
 You name your module in one line of a configuration file, and the same calls work on a SIM800, a SIM7600, an A7670 or a Quectel EC25. The library turns the module on, looks after it, and brings it back when it hangs, internet included. It runs on any STM32 family, bare metal or with an RTOS. It was gsm_v5 until version 6.
 
@@ -18,7 +18,7 @@ You name your module in one line of a configuration file, and the same calls wor
 - [SMS](#sms) of any length in UTF-8, both ways: Persian, Russian, emojis. Long ones are put together from their parts
 - [Calls](#calls): dial, answer, end, send keys, and hear the keys pressed at the other end
 - [HTTP](#http), [MQTT](#mqtt) and [FTP](#ftp) that are the library's own, so they work the same on every module, with content of any length
-- [TCP](#tcp-and-tls), up to six connections at a time, and TLS on every module
+- [TCP](#tcp-and-tls) and [UDP](#udp), up to six connections at a time, and TLS on every module
 - [Files](#files-and-sound) in the module's memory, a recorder and a player, for the microphone and for a call
 - The time from the network or from a time server, codes such as `*100#`, and `cell_command()` for whatever else your module can do
 - What you do not need is switched off, and takes no flash and no RAM
@@ -237,7 +237,7 @@ Every call waits until it is done. A question to the module takes milliseconds, 
 | Call | As a rule | At most |
 |---|---|---|
 | `cell_on()` | Some seconds | 15 s for a SIM800 that does not come on, 30 s for the others, and 20 s more for a SIM card |
-| `cell_net_open()`, `cell_tcp_open()` and what opens a connection | 1 to 5 s | About 3 minutes a step, which is what the manuals ask for |
+| `cell_net_open()`, `cell_tcp_open()`, `cell_udp_open()` and what opens a connection | 1 to 5 s | About 3 minutes a step, which is what the manuals ask for |
 | `cell_sms_send()` | 2 to 5 s for each part | 1 minute for each part |
 | `cell_process()` | Nothing | As long as `cell_on()` and `cell_net_open()`, when it has to bring the module back |
 
@@ -263,13 +263,13 @@ All of them are in `cell_config.h`, and the compiler stops at one that does not 
 | `CELL_MODULE` | [Which module](#which-module) you have |
 | `CELL_POWER`, with `CELL_POWER_PORT`, `_PIN` and `_LEVEL` | [How it gets its power](#powering-the-module) |
 | `CELL_AUTO_ON` | `1` to bring the module back by itself, `0` to be told only |
-| `CELL_USE_SMS`, `CELL_USE_CALL`, `CELL_USE_TCP`, `CELL_USE_HTTP`, `CELL_USE_FTP`, `CELL_USE_MQTT`, `CELL_USE_FILE`, `CELL_USE_AUDIO` | `1` for what you need, `0` for what you do not |
+| `CELL_USE_SMS`, `CELL_USE_CALL`, `CELL_USE_TCP`, `CELL_USE_UDP`, `CELL_USE_HTTP`, `CELL_USE_FTP`, `CELL_USE_MQTT`, `CELL_USE_FILE`, `CELL_USE_AUDIO` | `1` for what you need, `0` for what you do not. UDP, HTTP, FTP and MQTT need `CELL_USE_TCP` |
 | `CELL_SMS_SIZE` | Room for the text of a message that comes in |
 | `CELL_MQTT_SIZE` | Room for an MQTT message that comes in. A longer one comes in pieces |
 
 ### What it takes
 
-With everything on, a SIM800 takes 19.1 KB of flash and 2.9 KB of RAM on a Cortex-M4 with `-Os`, and the others about the same. atc's 3.6 KB, your array and the C library's `snprintf()` come on top. What each part has in it:
+With everything on, a SIM800 takes 19.2 KB of flash and 2.9 KB of RAM on a Cortex-M4 with `-Os`, and the others about the same. atc's 3.6 KB, your array and the C library's `snprintf()` come on top. What each part has in it:
 
 | Part | Flash | RAM |
 |---|---|---|
@@ -277,6 +277,7 @@ With everything on, a SIM800 takes 19.1 KB of flash and 2.9 KB of RAM on a Corte
 | SMS | 3.6 KB | 1 KB, half of it `CELL_SMS_SIZE` |
 | Calls | 1.1 KB | 44 bytes |
 | TCP and TLS | 1.9 KB | 76 bytes |
+| UDP | 0.1 KB, and 0.4 KB with a SIM7600 or A7670 | None, and 150 bytes with those |
 | HTTP | 1.9 KB | 140 bytes |
 | FTP | 1.5 KB | 200 bytes |
 | MQTT | 2.4 KB | 580 bytes, most of it `CELL_MQTT_SIZE` |
@@ -535,7 +536,7 @@ void talk(void)
 
 Bytes stay in the module until you ask for them, so none is lost while you do something else. With a time of 0 `cell_tcp_receive()` does not wait: it returns `CELL_ERR_TIMEOUT` while there is nothing, and `CELL_ERR_CLOSED` once the other end has closed and all that came before is read. A connection is yours until `cell_tcp_close()`, also one that is closed.
 
-There are six of them. HTTP and MQTT take one each while they are at work, and FTP one, or two while a file is on its way.
+There are six of them, [UDP](#udp) included. HTTP and MQTT take one each while they are at work, and FTP one, or two while a file is on its way.
 
 `true` as the last argument of `cell_tcp_open()`, `https://` and `.tls` are for an encrypted connection. As it is, nobody can read it on the way, but nobody checks who is at the other end either. For that, give the module the certificate of the authority that signed the server's:
 
@@ -551,6 +552,35 @@ void trust(void)
 ```
 
 Once after `cell_on()` is enough, and it holds for every connection from then on. One that does not pass is refused.
+
+### UDP
+
+```c
+void ask(void)
+{
+    uint8_t  answer[128];
+    uint16_t len;
+    uint8_t  id;
+
+    if (cell_udp_open(&id, "example.com", 5683) == CELL_ERR_NONE)
+    {
+        cell_udp_send(id, "hello", 5);
+
+        if (cell_udp_receive(id, answer, sizeof(answer), &len, 5000) == CELL_ERR_NONE)
+        {
+            /* len bytes. */
+        }
+
+        cell_udp_close(id);
+    }
+}
+```
+
+It is for short messages that may get lost, such as CoAP or a server of your own. Each `cell_udp_send()` is one packet of 1 to 1460 bytes, to the server you opened it for. `cell_udp_open()` does not ask whether anybody is there, and `CELL_ERR_NONE` from `cell_udp_send()` says that the packet went out, not that it arrived. When it matters, let the server answer, and send again when nothing comes.
+
+- Give `cell_udp_receive()` room for your longest packet, up to 1460 bytes
+- A module keeps what comes until you ask, and a SIMCom one keeps bytes, not packets. Two packets that both wait there can come as one piece: 20 bytes and 30 bytes as 50. Ask often enough that only one waits, or begin each packet with its length
+- Nothing is encrypted, and a packet can come from somebody else than your server. Check what you get
 
 ### Files and sound
 
@@ -678,6 +708,9 @@ Start the RTOS first, and call every function from a thread, `cell_init()` inclu
 | `cell_err_t cell_tcp_send(uint8_t id, const void *data, size_t len)` | Send bytes |
 | `cell_err_t cell_tcp_receive(uint8_t id, void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms)` | Get what came |
 | `cell_err_t cell_tls_trust(const char *certificate)` | Whose servers to trust. `NULL` for anybody's |
+| `cell_err_t cell_udp_open(uint8_t *id, const char *host, uint16_t port)`, `cell_err_t cell_udp_close(uint8_t id)` | Packets to and from a server |
+| `cell_err_t cell_udp_send(uint8_t id, const void *data, uint16_t len)` | Send one, 1 to 1460 bytes |
+| `cell_err_t cell_udp_receive(uint8_t id, void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms)` | Get one |
 | `cell_err_t cell_http_get(const char *url, char *answer, size_t size, uint16_t *status)` | Get a page |
 | `cell_err_t cell_http_post(const char *url, const char *type, const void *content, size_t len, char *answer, size_t size, uint16_t *status)` | Send something to one |
 | `cell_err_t cell_http_open(const char *method, const char *url, const char *headers, const void *content, size_t len, cell_http_t *answer)`, `cell_err_t cell_http_read(void *data, uint16_t size, uint16_t *len)`, `cell_err_t cell_http_close(void)` | The same in pieces, with any method and headers |
