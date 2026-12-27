@@ -1110,7 +1110,7 @@ static bool obey_bt(void)
     {
         if (!fake.firmware_old)
         {
-            (void)snprintf(bt_next_pin, sizeof(bt_next_pin), "%s", is_all("AT+BTPAIRCFG=0") ? "" : text);
+            (void)snprintf(bt_next_pin, sizeof(bt_next_pin), "%.7s", is_all("AT+BTPAIRCFG=0") ? "" : text);
         }
 
         ends(!fake.firmware_old);
