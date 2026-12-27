@@ -75,7 +75,7 @@ typedef struct
 */
 
 fake_t             fake;
-UART_HandleTypeDef fake_uart;
+UART_HandleTypeDef CELL_UART;
 GPIO_TypeDef       fake_port;
 
 /* The clock in microseconds, and the tick it begins with: one that soon goes round. */
@@ -4449,24 +4449,24 @@ static void live(void)
 
 static void rx_event(uint32_t type)
 {
-    fake_uart.RxState     = HAL_UART_STATE_READY;
-    fake_uart.RxEventType = type;
-    cell_irq((uint16_t)(fake_uart.RxXferSize - fake_uart.RxXferCount));
+    CELL_UART.RxState     = HAL_UART_STATE_READY;
+    CELL_UART.RxEventType = type;
+    cell_irq((uint16_t)(CELL_UART.RxXferSize - CELL_UART.RxXferCount));
 }
 
 /* One byte has come to the STM32. */
 static void receive(uint8_t byte)
 {
-    if (fake_uart.RxState != HAL_UART_STATE_BUSY_RX)
+    if (CELL_UART.RxState != HAL_UART_STATE_BUSY_RX)
     {
         fake.lost++;
     }
     else
     {
-        rx_data[fake_uart.RxXferSize - fake_uart.RxXferCount] = byte;
-        fake_uart.RxXferCount--;
+        rx_data[CELL_UART.RxXferSize - CELL_UART.RxXferCount] = byte;
+        CELL_UART.RxXferCount--;
 
-        if (fake_uart.RxXferCount == 0U)
+        if (CELL_UART.RxXferCount == 0U)
         {
             rx_event(HAL_UART_RXEVENT_TC);
         }
@@ -4498,8 +4498,8 @@ static void deliver(void)
         {
             rx_quiet_at = NEVER;
 
-            if ((fake_uart.RxState == HAL_UART_STATE_BUSY_RX) &&
-                (fake_uart.RxXferCount < fake_uart.RxXferSize))
+            if ((CELL_UART.RxState == HAL_UART_STATE_BUSY_RX) &&
+                (CELL_UART.RxXferCount < CELL_UART.RxXferSize))
             {
                 rx_event(HAL_UART_RXEVENT_IDLE);
             }
@@ -4515,7 +4515,7 @@ static void deliver(void)
         if ((tx_data != NULL) && (tx_done == tx_size))
         {
             tx_data          = NULL;
-            fake_uart.gState = HAL_UART_STATE_READY;
+            CELL_UART.gState = HAL_UART_STATE_READY;
         }
 
         live();
@@ -4555,8 +4555,8 @@ HAL_StatusTypeDef HAL_UART_Transmit_IT(UART_HandleTypeDef *huart, const uint8_t 
 {
     HAL_StatusTypeDef status = HAL_ERROR;
 
-    TEST_ASSERT_EQUAL_PTR(&fake_uart, huart);
-    TEST_ASSERT_EQUAL_HEX32(HAL_UART_STATE_READY, fake_uart.gState);
+    TEST_ASSERT_EQUAL_PTR(&CELL_UART, huart);
+    TEST_ASSERT_EQUAL_HEX32(HAL_UART_STATE_READY, CELL_UART.gState);
     TEST_ASSERT_TRUE(Size > 0U);
 
     if (fake.uart_refuses > 0U)
@@ -4566,7 +4566,7 @@ HAL_StatusTypeDef HAL_UART_Transmit_IT(UART_HandleTypeDef *huart, const uint8_t 
     else
     {
         status           = HAL_OK;
-        fake_uart.gState = HAL_UART_STATE_BUSY_TX;
+        CELL_UART.gState = HAL_UART_STATE_BUSY_TX;
         tx_data          = pData;
         tx_size          = Size;
         tx_done          = 0U;
@@ -4578,12 +4578,19 @@ HAL_StatusTypeDef HAL_UART_Transmit_IT(UART_HandleTypeDef *huart, const uint8_t 
 
 HAL_StatusTypeDef HAL_UARTEx_ReceiveToIdle_IT(UART_HandleTypeDef *huart, uint8_t *pData, uint16_t Size)
 {
-    TEST_ASSERT_EQUAL_PTR(&fake_uart, huart);
-    TEST_ASSERT_EQUAL_HEX32(HAL_UART_STATE_READY, fake_uart.RxState);
-    fake_uart.RxState     = HAL_UART_STATE_BUSY_RX;
-    fake_uart.RxXferSize  = Size;
-    fake_uart.RxXferCount = Size;
+    TEST_ASSERT_EQUAL_PTR(&CELL_UART, huart);
+    TEST_ASSERT_EQUAL_HEX32(HAL_UART_STATE_READY, CELL_UART.RxState);
+    CELL_UART.RxState     = HAL_UART_STATE_BUSY_RX;
+    CELL_UART.RxXferSize  = Size;
+    CELL_UART.RxXferCount = Size;
     rx_data               = pData;
+
+    if (fake.early)
+    {
+        fake.early = false;
+        say_byte((uint8_t)'\n', 0U);
+        now += 2U * CHAR_US;
+    }
 
     return HAL_OK;
 }
@@ -4629,7 +4636,7 @@ uint32_t dma_counter(const DMA_HandleTypeDef *hdma)
 
 void uart_disable_it(UART_HandleTypeDef *huart, uint32_t it)
 {
-    TEST_ASSERT_EQUAL_PTR(&fake_uart, huart);
+    TEST_ASSERT_EQUAL_PTR(&CELL_UART, huart);
     TEST_ASSERT_TRUE((it == UART_IT_PE) || (it == UART_IT_ERR));
 }
 
@@ -4765,12 +4772,12 @@ void osal_critical_exit(uint32_t state)
 void fake_begin(void)
 {
     memset(&fake, 0, sizeof(fake));
-    memset(&fake_uart, 0, sizeof(fake_uart));
+    memset(&CELL_UART, 0, sizeof(CELL_UART));
     memset(rules, 0, sizeof(rules));
 
-    fake_uart.Init.BaudRate = 115200U;
-    fake_uart.gState        = HAL_UART_STATE_READY;
-    fake_uart.RxState       = HAL_UART_STATE_READY;
+    CELL_UART.Init.BaudRate = 115200U;
+    CELL_UART.gState        = HAL_UART_STATE_READY;
+    CELL_UART.RxState       = HAL_UART_STATE_READY;
 
     now         = 0U;
     tick_base   = UINT32_MAX - 7000U;

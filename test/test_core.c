@@ -42,18 +42,21 @@
  * ****************************************************************************************************
 */
 
-static void test_init_refuses_what_does_not_fit(void)
+static void test_init_refuses_a_uart_that_is_not_set_up(void)
 {
-    ASSERT_STOPS(cell_init(NULL, memory, sizeof(memory)));
-    ASSERT_STOPS(cell_init(&fake_uart, NULL, sizeof(memory)));
-    ASSERT_ERR(CELL_ERR_INVALID, cell_init(&fake_uart, memory, CELL_MEMORY_MIN - 1U));
-    ASSERT_OK(cell_init(&fake_uart, memory, CELL_MEMORY_MIN));
-
-    /* A UART that CubeMX has not set up. */
-    fake_uart.Init.BaudRate = 0U;
-    ASSERT_ERR(CELL_ERR_INVALID, cell_init(&fake_uart, memory, sizeof(memory)));
-    fake_uart.Init.BaudRate = 115200U;
+    CELL_UART.Init.BaudRate = 0U;
+    ASSERT_ERR(CELL_ERR_INVALID, cell_init());
+    CELL_UART.Init.BaudRate = 115200U;
     ASSERT_ERR(CELL_ERR_INVALID, cell_on(NULL));
+}
+
+/* The module may be on already, and say something while cell_init() still runs. */
+static void test_a_byte_that_comes_at_once(void)
+{
+    fake.early = true;
+    ASSERT_OK(cell_init());
+    TEST_ASSERT_FALSE(fake.early);
+    TEST_ASSERT_EQUAL_HEX32(HAL_UART_STATE_BUSY_RX, CELL_UART.RxState);
 }
 
 static void test_null_arguments(void)
@@ -102,7 +105,7 @@ static void calls_for_on(cell_err_t expected)
     ASSERT_ERR(expected, cell_tcp_send(0U, "a", 1U));
     ASSERT_ERR(expected, cell_tcp_receive(0U, text, sizeof(text), &len, 0U));
     ASSERT_ERR(expected, cell_tcp_close(0U));
-    expected = (expected == CELL_ERR_INVALID) && (cell.priv.huart != NULL) ? CELL_ERR_OFF : expected;
+    expected = (expected == CELL_ERR_INVALID) && cell.priv.ready ? CELL_ERR_OFF : expected;
 #endif
 #if (CELL_USE_FILE != 0)
     uint32_t size;
@@ -205,9 +208,9 @@ static void test_a_mutex_that_cannot_be_taken(void)
 static void test_a_mutex_that_cannot_be_made(void)
 {
     fake.mutex_answer = OSAL_ERR_MUTEX;
-    ASSERT_ERR(CELL_ERR_MUTEX, cell_init(&fake_uart, memory, sizeof(memory)));
+    ASSERT_ERR(CELL_ERR_MUTEX, cell_init());
     fake.mutex_answer = OSAL_ERR_NONE;
-    ASSERT_OK(cell_init(&fake_uart, memory, sizeof(memory)));
+    ASSERT_OK(cell_init());
 }
 
 /* cell_process() in a thread of its own, while another one waits for an answer. */
@@ -1245,7 +1248,8 @@ static void test_command(void)
 void run_core(void)
 {
     UnitySetTestFile(__FILE__);
-    RUN_TEST(test_init_refuses_what_does_not_fit);
+    RUN_TEST(test_init_refuses_a_uart_that_is_not_set_up);
+    RUN_TEST(test_a_byte_that_comes_at_once);
     RUN_TEST(test_null_arguments);
     RUN_TEST(test_nothing_works_without_init);
     RUN_TEST(test_a_mutex_that_cannot_be_taken);

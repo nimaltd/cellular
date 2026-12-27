@@ -34,8 +34,6 @@
  * ****************************************************************************************************
 */
 
-#define MEMORY                      ((CELL_USE_BLE != 0) ? 1280U : 1024U)
-
 #define ASSERT_ERR(expected, err)   TEST_ASSERT_EQUAL_INT((expected), (err))
 #define ASSERT_OK(err)              ASSERT_ERR(CELL_ERR_NONE, (err))
 
@@ -76,8 +74,6 @@
  * Global variables
  * ****************************************************************************************************
 */
-
-extern uint8_t memory[MEMORY];
 
 /* Where assert_failed() goes when it was expected. */
 extern jmp_buf       assert_jump;

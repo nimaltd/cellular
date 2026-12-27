@@ -14,6 +14,8 @@ version 5".
 - **One library for 2G and 4G modules**: SIM800, SIM7500, SIM7600, A7600, A7670,
   EC20, EC25, EG91, EC200 and their kind. Yours is one line in `cell_config.h`, and
   your code stays the same when you change it.
+- All that says where the module is, its UART and the pin of its power, is in
+  `cell_config.h` too.
 - **It is on the STM32 HAL**, no longer on LL, and receives by DMA or interrupt.
 - Every call returns an error that says what went wrong, no longer true or false.
 - What you do not need is switched off in `cell_config.h` and takes no flash.

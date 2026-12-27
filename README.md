@@ -119,9 +119,22 @@ target_link_libraries(${CMAKE_PROJECT_NAME} nimaltd::cell)
 - **RX** pin: **Pull-up**, so a module that is off sends no noise
 - For a pin that turns the module on: **GPIO_Output** with the User Label **CELL_PWR**, and as its **output level** the one that does nothing
 
-No DMA channel left? It works without one, with an interrupt for each byte. [atc's README](https://github.com/nimaltd/at-command#-cubemx) says what that asks for, and what to look after on an F7 or H7 with its data cache on.
+No DMA channel left? It works without one, with an interrupt for each byte. [atc's README](https://github.com/nimaltd/at-command#-cubemx) says what that asks for.
 
 In `main()`, `MX_DMA_Init()` has to come before the UART's init. You set the order in **Project Manager**, **Advanced Settings**.
+
+### On an F7 or H7
+
+The DMA writes into an array of the library, `cell_memory` in `cell.c`. Two things can keep the CPU from seeing what it wrote there:
+
+- **The data cache**, when it is on. Keep the array where the cache does not reach, or leave the cache off, and give the TX no DMA
+- **The DTCM RAM** at `0x20000000` of an H7. DMA1 and DMA2 cannot reach it
+
+Your linker script says where the array goes. This line puts it into the AXI SRAM of an H7, the memory at `0x24000000`, which has the name `RAM` or `RAM_D1` in the script. It has to stand in front of the `.bss` section:
+
+```
+.cell_memory (NOLOAD) : { *(.bss.cell_memory) } >RAM
+```
 
 ### On the board
 
@@ -133,10 +146,11 @@ In `main()`, `MX_DMA_Init()` has to come before the UART's init. You set the ord
 
 ## 🚀 Getting started
 
-Set your module in `cell_config.h`:
+Set your module and its UART in `cell_config.h`:
 
 ```c
 #define CELL_MODULE             CELL_MODULE_SIM7600
+#define CELL_UART               huart1
 #define CELL_POWER              CELL_POWER_KEY
 ```
 
@@ -144,8 +158,6 @@ This one answers each message that comes in:
 
 ```c
 #include "cell.h"
-
-static uint8_t cell_memory[1024];
 
 void cell_sms_cb(const cell_sms_t *sms)
 {
@@ -159,7 +171,7 @@ int main(void)
 {
     /* ... HAL init, MX_GPIO_Init(), MX_DMA_Init(), MX_USART1_UART_Init() ... */
 
-    cell_init(&huart1, cell_memory, sizeof(cell_memory));
+    cell_init();
     cell_on(NULL);
 
     while (1)
@@ -175,7 +187,7 @@ And in a user code section of the same file, the callback of the UART:
 ```c
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
-    if (huart == &huart1)
+    if (huart == &CELL_UART)
     {
         cell_irq(Size);
     }
@@ -279,6 +291,8 @@ All of them are in `cell_config.h`, and the compiler stops at one that does not 
 | Setting | What it does |
 |---|---|
 | `CELL_MODULE` | [Which module](#which-module) you have |
+| `CELL_UART` | The UART it is on, by the name of its handle in CubeMX, such as `huart1` |
+| `CELL_MEMORY_SIZE` | Room for what the module sends until the library reads it. 256 bytes at least, 800 with SMS or Bluetooth, and 1200 with BLE. 1024 is a good size, and 1280 with BLE |
 | `CELL_POWER`, with `CELL_POWER_PORT`, `_PIN` and `_LEVEL` | [How it gets its power](#powering-the-module) |
 | `CELL_AUTO_ON` | `1` to bring the module back by itself, `0` to be told only |
 | `CELL_USE_SMS`, `CELL_USE_CALL`, `CELL_USE_TCP`, `CELL_USE_UDP`, `CELL_USE_HTTP`, `CELL_USE_FTP`, `CELL_USE_MQTT`, `CELL_USE_FILE`, `CELL_USE_AUDIO` | `1` for what you need, `0` for what you do not. UDP, HTTP, FTP and MQTT need `CELL_USE_TCP` |
@@ -291,11 +305,11 @@ All of them are in `cell_config.h`, and the compiler stops at one that does not 
 
 ### What it takes
 
-As shipped, with everything on but Bluetooth, a SIM800 takes 21.0 KB of flash and 3.0 KB of RAM on a Cortex-M4 with `-Os`, and the others about the same. atc's 3.6 KB, your array and the C library's `snprintf()` come on top. What each part has in it:
+As shipped, with everything on but Bluetooth, a SIM800 takes 20.9 KB of flash and 4.0 KB of RAM on a Cortex-M4 with `-Os`, and the others about the same. 1 KB of the RAM is `CELL_MEMORY_SIZE`. atc's 3.6 KB of flash and the C library's `snprintf()` come on top. What each part has in it:
 
 | Part | Flash | RAM |
 |---|---|---|
-| The module, the network, the internet | 5.5 KB | 850 bytes |
+| The module, the network, the internet | 5.4 KB | 1.9 KB, 1 KB of it `CELL_MEMORY_SIZE` |
 | SMS | 3.6 KB | 1 KB, half of it `CELL_SMS_SIZE` |
 | Calls | 1.1 KB | 44 bytes |
 | TCP and TLS | 3.2 to 3.8 KB, 1.2 KB of it for being a server | 130 to 170 bytes |
@@ -668,7 +682,7 @@ void answer(uint8_t id)
 - `cell_udp_send_to()` sends to anybody, not only to those who wrote first. It wants an address, not a name
 - A SIM7600 and an A7670 do not say who sent a packet: `from.address` is empty, and `cell_udp_send_to()` returns `CELL_ERR_INVALID` for it. When you need to know, let the sender write its address into the packet, or use TCP
 - On a SIM7600 and an A7670 the ports 50000 to 50005 are for `cell_udp_open()`. Take another one
-- A Quectel gives a packet as a whole. What has no room in your array is lost
+- A Quectel gives a packet as a whole. What has no room in `CELL_MEMORY_SIZE` is lost
 - After the internet was gone it returns `CELL_ERR_CLOSED`, like any other connection. Close it, and call `cell_udp_listen()` again
 
 ### Files and sound
@@ -927,7 +941,7 @@ void find_heart(void)
 }
 ```
 
-- `cell_init()` needs 1200 bytes of memory at least with BLE, and 1280 is a good size
+- `CELL_MEMORY_SIZE` has to be 1200 at least with BLE, and 1280 is a good size
 - A value has up to `CELL_BLE_VALUE` bytes, 20 as shipped, which is what every phone takes. More than that needs a phone that agrees to it, as most do
 - One device at a time, and one role at a time: either a table of your own, or the table of another device
 - **Turn both kinds on before somebody connects.** On a SIM7600 and a Quectel, turning on Bluetooth or BLE begins the other one anew, and whoever is connected to it has to come back. They have one name for both, the one that was given last
@@ -990,7 +1004,7 @@ Set `OSAL_RTOS` in your `osal_config.h`:
 ```c
 void StartCellTask(void *argument)
 {
-    cell_init(&huart1, cell_memory, sizeof(cell_memory));
+    cell_init();
     cell_on(NULL);
     cell_net_open("internet", NULL, NULL);
 
@@ -1012,7 +1026,7 @@ Start the RTOS first, and call every function from a thread, `cell_init()` inclu
 
 | Function | What it does |
 |---|---|
-| `cell_err_t cell_init(UART_HandleTypeDef *huart, uint8_t *memory, uint16_t size)` | Take the UART. 1200 bytes at least with BLE, 800 with SMS or Bluetooth, and 256 without. 1024 is a good size, and 1280 with BLE |
+| `cell_err_t cell_init(void)` | Take the UART, and start to receive. Once, before anything else |
 | `void cell_irq(uint16_t size)` | From `HAL_UARTEx_RxEventCallback()` |
 | `void cell_process(void)` | Look after the module, and call your callbacks |
 | `cell_err_t cell_on(const char *pin)`, `cell_err_t cell_off(void)` | Turn the module on or off |
@@ -1144,7 +1158,7 @@ gsm_v5 is kept as the release [5.1.7](https://github.com/nimaltd/cellular/releas
 | `_GSM_KEY_GPIO`, `_GSM_PWR_CTRL_GPIO` | `CELL_POWER_PORT` and `CELL_POWER_PIN`, for the one that `CELL_POWER` names |
 | `_GSM_SIM_DETECTOR` | Nothing. Call `cell_on()` when the card is in |
 | `_GSM_DEBUG` | [`atc_trace_cb()`](#see-what-goes-on) |
-| `gsm_init()`, `gsm_power(true)`, `gsm_enterPinPuk("1234")` | `cell_init(&huart1, memory, sizeof(memory))`, `cell_on("1234")` |
+| `gsm_init()`, `gsm_power(true)`, `gsm_enterPinPuk("1234")` | `cell_init()`, `cell_on("1234")` |
 | `gsm_power(false)` | `cell_off()` |
 | `gsm_loop()` | `cell_process()` |
 | `gsm_waitForRegister(30)`, `gsm_registered()` | `cell_register(30000)`, `cell.data.registered` |
@@ -1185,7 +1199,7 @@ Begin with [`atc_trace_cb()`](#see-what-goes-on): it shows whether the module sa
 
 **It comes on, and goes off some seconds later.** The supply, nearly always. The module takes its 2 A when it looks for the network.
 
-**`CELL_ERR_INVALID` from `cell_init()`.** It comes before the UART's init, or `memory` is too small.
+**`CELL_ERR_INVALID` from `cell_init()`.** It comes before the UART's init, or the DMA of the UART's TX is not in Normal mode.
 
 **`CELL_ERR_SIM`.** The card is not in, is the wrong way round, or has no contact. Try it in a phone.
 
@@ -1197,7 +1211,7 @@ Begin with [`atc_trace_cb()`](#see-what-goes-on): it shows whether the module sa
 
 **Nobody gets through to `cell_tcp_listen()`.** The SIM card has no public address, [as most have none](#being-a-server). When it has one, the operator may still close some ports.
 
-**`CELL_ERR_LOST` now and then.** The loop stays away for longer than the memory lasts, 44 ms with 1024 bytes at 115200 baud. A larger array, or `cell_process()` more often.
+**`CELL_ERR_LOST` now and then.** The loop stays away for longer than the memory lasts, 44 ms with 1024 bytes at 115200 baud. A larger `CELL_MEMORY_SIZE`, or `cell_process()` more often.
 
 **A phone is paired and connected, and nothing comes.** With a SIM800 the phone has to send [`SIMCOMSPPFORAPP`](#bluetooth) first, and its app must not add a line end to that.
 

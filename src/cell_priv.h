@@ -198,6 +198,9 @@
  * ****************************************************************************************************
 */
 
+/* The UART, which CubeMX has in main.c or usart.c. main.h does not name it. */
+extern UART_HandleTypeDef CELL_UART;
+
 /* What the module sends by itself, and who gets it. In the file of each module. */
 extern const atc_event_t cell_module_events[];
 

@@ -57,10 +57,12 @@ endfunction()
 # The first line is the guard of cell_config.h, so that file is skipped and the settings
 # are those of the build. CELL_USE_UDP and all of Bluetooth are left out where nothing is on,
 # as they are in a cell_config.h from before there were any.
-function(cell_suite_with name module power auto rtos use mqtt_size)
+function(cell_suite_with name module power auto rtos use memory mqtt_size)
     cell_suite(${name}
         CELL_CONFIG_H
         CELL_MODULE=CELL_MODULE_${module}
+        CELL_UART=huart2
+        CELL_MEMORY_SIZE=${memory}
         CELL_POWER=CELL_POWER_${power}
         CELL_POWER_PORT=CELL_PWR_GPIO_Port
         CELL_POWER_PIN=CELL_PWR_Pin
@@ -89,19 +91,20 @@ endfunction()
 # The settings users get first.
 cell_suite(shipped)
 
+# The least memory that is allowed has to hold up too, so half of these have it.
 foreach(module SIM800 SIM7600 A7670 QUECTEL)
     string(TOLOWER ${module} name)
-    cell_suite_with(${name}_key ${module} KEY 1 NONE 1 512U)
-    cell_suite_with(${name}_switch ${module} SWITCH 0 CMSIS_V2 1 512U)
-    cell_suite_with(${name}_bare ${module} SELF 1 NONE 0 512U)
+    cell_suite_with(${name}_key ${module} KEY 1 NONE 1 1280U 512U)
+    cell_suite_with(${name}_switch ${module} SWITCH 0 CMSIS_V2 1 CELL_MEMORY_MIN 512U)
+    cell_suite_with(${name}_bare ${module} SELF 1 NONE 0 CELL_MEMORY_MIN 512U)
 endforeach()
 
 # The least room, where an MQTT message comes in many pieces.
-cell_suite_with(small_mqtt QUECTEL SELF 0 NONE 1 64U)
+cell_suite_with(small_mqtt QUECTEL SELF 0 NONE 1 1280U 64U)
 
 # The longest values and many of them, which are the longest commands too.
 foreach(module A7670 QUECTEL)
     string(TOLOWER ${module} name)
-    cell_suite_with(${name}_long ${module} SELF 1 NONE 1 512U
+    cell_suite_with(${name}_long ${module} SELF 1 NONE 1 1280U 512U
         CELL_BLE_VALUE=244U CELL_BLE_COUNT=20U CELL_BLE_SIZE=600U)
 endforeach()

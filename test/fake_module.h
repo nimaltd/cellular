@@ -257,6 +257,7 @@ typedef struct
 
     /* The STM32: set. */
     uint32_t    uart_refuses;     /* So many times the HAL does not send.                      */
+    bool        early;            /* A byte comes the moment that it listens.                  */
     osal_err_t  mutex_answer;     /* When a mutex is created.                                  */
     osal_err_t  lock_answer;      /* When one is taken.                                        */
     void        (*on_pause)(void);
@@ -279,7 +280,7 @@ typedef void (*fake_server_t)(uint32_t id, const uint8_t *data, size_t len);
 */
 
 extern fake_t             fake;
-extern UART_HandleTypeDef fake_uart;
+extern UART_HandleTypeDef CELL_UART;
 
 /*
  * ****************************************************************************************************

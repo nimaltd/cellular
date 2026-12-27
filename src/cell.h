@@ -68,6 +68,10 @@
 #error "CELL_MODULE must be one of the CELL_MODULE_ values listed in cell_config.h"
 #endif
 
+#ifndef CELL_UART
+#error "CELL_UART is not defined. Add it to cell_config.h"
+#endif
+
 #ifndef CELL_POWER
 #error "CELL_POWER is not defined. Add it to cell_config.h"
 #elif (CELL_POWER != CELL_POWER_SELF) && (CELL_POWER != CELL_POWER_KEY) && \
@@ -168,14 +172,20 @@
 
 /* Everything that depends on the settings is below them. */
 
-/** The smallest memory cell_init() takes. Half of it holds one line, and that of a message has 380. One
-    of Bluetooth may have about as many, and one of BLE 570. */
+/** The smallest CELL_MEMORY_SIZE. Half of it holds one line, and that of a message has 380. One of
+    Bluetooth may have about as many, and one of BLE 570. */
 #if (CELL_USE_BLE != 0)
 #define CELL_MEMORY_MIN         1200U
 #elif (CELL_USE_SMS != 0) || (CELL_USE_BT != 0)
 #define CELL_MEMORY_MIN         800U
 #else
 #define CELL_MEMORY_MIN         256U
+#endif
+
+#ifndef CELL_MEMORY_SIZE
+#error "CELL_MEMORY_SIZE is not defined. Add it to cell_config.h"
+#elif (CELL_MEMORY_SIZE < CELL_MEMORY_MIN) || (CELL_MEMORY_SIZE > 32768U)
+#error "CELL_MEMORY_SIZE must be 256 to 32768, from 800 with SMS or Bluetooth, and from 1200 with BLE"
 #endif
 
 /** Connections at a time, TCP and UDP together. FTP takes two, HTTP and MQTT one each. */
@@ -604,9 +614,7 @@ typedef struct
     osal_mutex_t       mutex;                      /**< Lets one call have the module at a time.   */
 
     /* cell_init() begins with zeros from here on. */
-    UART_HandleTypeDef *huart;                     /**< The UART. NULL until cell_init().          */
-    uint8_t            *memory;                    /**< The user's, for atc.                       */
-    uint16_t           size;                       /**< Its size.                                  */
+    bool               ready;                      /**< false until cell_init() works.             */
     bool               idle;                       /**< cell_idle_cb() runs.                       */
 
     char               command[CELL_COMMAND_SIZE]; /**< The command that goes out.                 */
@@ -807,9 +815,9 @@ extern cell_t cell;
 
 /*****************************************************************************************************/
 /**
- * @brief Take the UART of the module, and start to receive into memory. Once, before anything else.
+ * @brief Take the UART of the module, and start to receive. Once, before anything else.
  */
-cell_err_t cell_init(UART_HandleTypeDef *huart, uint8_t *memory, uint16_t size);
+cell_err_t cell_init(void);
 
 /*****************************************************************************************************/
 /**

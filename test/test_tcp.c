@@ -706,22 +706,6 @@ static void test_trust_that_fails(void)
 #endif
 }
 
-/* The least memory that is allowed holds up too. */
-static void test_with_little_memory(void)
-{
-    uint8_t    id;
-    cell_err_t end;
-
-    secure = false;
-    ASSERT_OK(cell_init(&fake_uart, memory, CELL_MEMORY_MIN));
-    make_bytes();
-    start_online();
-    id = open_to(80U);
-    fake_send(fake_find(80U), bytes, 5000U);
-    TEST_ASSERT_EQUAL_UINT32(5000U, receive_all(id, 1460U, &end));
-    TEST_ASSERT_EQUAL_MEMORY(bytes, back, 5000U);
-}
-
 static void test_null_arguments(void)
 {
     uint8_t  id;
@@ -781,7 +765,6 @@ void run_tcp(void)
 #endif
     RUN_TEST(test_trust);
     RUN_TEST(test_trust_that_fails);
-    RUN_TEST(test_with_little_memory);
 }
 
 #endif /* CELL_USE_TCP */

@@ -32,6 +32,7 @@ arm-none-eabi-gcc -c "$root"/src/*.c \
     -I"$root/test/stub" -I"$atc/src" -I"$osal/src" -I"$osal/test/stub" \
     -DOSAL_CONFIG_H -DOSAL_RTOS=OSAL_RTOS_"${RTOS:-NONE}" \
     -DCELL_CONFIG_H -DCELL_MODULE=CELL_MODULE_"${MODULE:-SIM800}" \
+    -DCELL_UART=huart1 -DCELL_MEMORY_SIZE=1280U \
     -DCELL_POWER=CELL_POWER_"${POWER:-KEY}" -DCELL_AUTO_ON=1 \
     -DCELL_POWER_PORT=CELL_PWR_GPIO_Port -DCELL_POWER_PIN=CELL_PWR_Pin \
     -DCELL_POWER_LEVEL=GPIO_PIN_SET -DCELL_SMS_SIZE=512U -DCELL_MQTT_SIZE=512U $uses

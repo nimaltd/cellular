@@ -37,6 +37,16 @@
      CELL_MODULE_QUECTEL   EC20, EC21, EC25, EG91, EG95, EC200, EG915. */
 #define CELL_MODULE             CELL_MODULE_SIM800
 
+/* The UART it is on, by the name of its handle in CubeMX: huart1 is USART1. The
+   module has it for itself. */
+#define CELL_UART               huart1
+
+/* Room for what the module sends until the library reads it, in bytes, up to 32768.
+   Half of it holds one line. 256 at least, 800 with SMS or Bluetooth, and 1200 with
+   BLE, where 1280 is a good size. The more there is, the longer your loop may stay
+   away. */
+#define CELL_MEMORY_SIZE        1024U
+
 /* How the module gets its power:
      CELL_POWER_SELF       It comes on by itself or by a button of its own, and may
                            even hold the power of the whole device. The library

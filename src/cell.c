@@ -63,6 +63,9 @@
 
 cell_t cell;
 
+/* What the module sends. By itself, so a linker script can put it where the DMA gets to. */
+static uint8_t cell_memory[CELL_MEMORY_SIZE];
+
 /*
  * ****************************************************************************************************
  * Private function prototypes
@@ -111,37 +114,26 @@ static cell_err_t cell_ussd_text(char *answer);
 
 /*****************************************************************************************************/
 /**
- * @brief Take the UART of the module, and start to receive into memory. Once, before anything else.
+ * @brief Take the UART of the module, and start to receive. Once, before anything else.
  *
- * @param[in]  huart   A UART for the module alone, set up by CubeMX, with its global interrupt on. A DMA
- *                     on it is used, Circular to receive and Normal to send.
- * @param[out] memory  Room for what comes in, where the DMA can write. It must stay, as a global does.
- * @param[in]  size    Its size in bytes, CELL_MEMORY_MIN at least. 1024 is a good one.
- * @return CELL_ERR_NONE, CELL_ERR_INVALID for a UART or a size that does not fit, or CELL_ERR_MUTEX.
+ * @return CELL_ERR_NONE, CELL_ERR_INVALID for a UART that CubeMX has not set up yet or that sends with a
+ *         circular DMA, or CELL_ERR_MUTEX.
  */
-cell_err_t cell_init(UART_HandleTypeDef *huart, uint8_t *memory, uint16_t size)
+cell_err_t cell_init(void)
 {
-    cell_err_t err = CELL_ERR_INVALID;
+    cell_err_t err;
 
-    assert_param(huart != NULL);
-    assert_param(memory != NULL);
+    /* Not the two in front of ready: they have a mutex, which may be a real one by now. */
+    memset(&cell.data, 0, sizeof(cell.data));
+    memset(&cell.info, 0, sizeof(cell.info));
+    memset(&cell.priv.ready, 0, sizeof(cell.priv) - offsetof(cell_priv_t, ready));
 
-    if (size >= CELL_MEMORY_MIN)
-    {
-        /* Not the two in front of huart: they have a mutex, which may be a real one by now. */
-        memset(&cell.data, 0, sizeof(cell.data));
-        memset(&cell.info, 0, sizeof(cell.info));
-        memset(&cell.priv.huart, 0, sizeof(cell.priv) - offsetof(cell_priv_t, huart));
+    /* Before it listens, as cell_irq() may come at once. */
+    cell.priv.ready = true;
+    err = (osal_mutex_create(&cell.priv.mutex) == OSAL_ERR_NONE) ? cell_listen() : CELL_ERR_MUTEX;
 
-        cell.priv.memory = memory;
-        cell.priv.size   = size;
-        cell.priv.huart  = huart;
-
-        err = (osal_mutex_create(&cell.priv.mutex) == OSAL_ERR_NONE) ? cell_listen() : CELL_ERR_MUTEX;
-
-        /* Every call refuses a module without a UART. */
-        cell.priv.huart = (err == CELL_ERR_NONE) ? huart : NULL;
-    }
+    /* Every other call asks for this first. */
+    cell.priv.ready = (err == CELL_ERR_NONE);
 
     return err;
 }
@@ -154,7 +146,7 @@ cell_err_t cell_init(UART_HandleTypeDef *huart, uint8_t *memory, uint16_t size)
  */
 void cell_irq(uint16_t size)
 {
-    if (cell.priv.huart != NULL)
+    if (cell.priv.ready)
     {
         atc_irq(&cell.priv.atc, size);
     }
@@ -179,7 +171,7 @@ void cell_process(void)
     }
 
     /* Without the mutex, so a callback may call anything. */
-    if ((cell.priv.huart != NULL) && !cell.priv.idle)
+    if (cell.priv.ready && !cell.priv.idle)
     {
         cell_tell();
 #if (CELL_USE_CALL != 0)
@@ -660,7 +652,7 @@ cell_err_t cell_begin(bool on)
 {
     cell_err_t err = CELL_ERR_NONE;
 
-    if (cell.priv.huart == NULL)
+    if (!cell.priv.ready)
     {
         err = CELL_ERR_INVALID;
     }
@@ -1275,8 +1267,8 @@ cell_err_t cell_reason(cell_err_t err, const char *name, uint32_t index)
  */
 static cell_err_t cell_listen(void)
 {
-    cell_err_t err = (cell_err_t)atc_init(&cell.priv.atc, cell.priv.huart, cell.priv.memory,
-                                          cell.priv.size);
+    cell_err_t err = (cell_err_t)atc_init(&cell.priv.atc, &CELL_UART, cell_memory,
+                                          (uint16_t)sizeof(cell_memory));
 
     if (err == CELL_ERR_NONE)
     {

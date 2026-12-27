@@ -26,10 +26,9 @@
  * ****************************************************************************************************
 */
 
-uint8_t memory[MEMORY];
-char    events[1000];
-void    (*in_event)(cell_event_t event);
-void    (*in_idle)(void);
+char events[1000];
+void (*in_event)(cell_event_t event);
+void (*in_idle)(void);
 
 jmp_buf       assert_jump;
 volatile bool assert_expected;
@@ -145,8 +144,14 @@ void setUp(void)
     in_idle         = NULL;
     assert_expected = false;
     fake_begin();
-    memset(memory, 0xA5, sizeof(memory));
-    ASSERT_OK(cell_init(&fake_uart, memory, sizeof(memory)));
+
+    /* A linker script may put the memory where nobody clears it. */
+    if (cell.priv.atc.priv.ring != NULL)
+    {
+        memset(cell.priv.atc.priv.ring, 0xA5, CELL_MEMORY_SIZE);
+    }
+
+    ASSERT_OK(cell_init());
 }
 
 void tearDown(void)
