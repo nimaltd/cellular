@@ -1,0 +1,662 @@
+/**
+ * @file        cell_sim800.c
+ * @brief       What SIM800, SIM800L, SIM800C and their kind do in their own way.
+ *
+ * @author      Nima Askari (NimaLTD)
+ * @website     https://nimaltd.com
+ * @email       nima.askari@gmail.com
+ * @github      https://www.github.com/nimaltd
+ * @linkedin    https://www.linkedin.com/in/nimaltd
+ * @youtube     https://www.youtube.com/@nimaltd
+ * @instagram   https://instagram.com/github.nimaltd
+ *
+ * @copyright   (c) 2026 Nima Askari (NimaLTD)
+ *              SPDX-License-Identifier: Apache-2.0
+ *              See LICENSE.md in the project root for the full license text.
+ */
+
+/*
+ * ****************************************************************************************************
+ * Includes
+ * ****************************************************************************************************
+*/
+
+#include "cell_priv.h"
+#include <stdio.h>
+#include <string.h>
+
+#if (CELL_MODULE == CELL_MODULE_SIM800)
+
+/*
+ * ****************************************************************************************************
+ * Macros
+ * ****************************************************************************************************
+*/
+
+/* The end of what AT+FSREAD gives, a line with OK, and the line end that may be in front of it. */
+#define CELL_SIM800_END         6U
+#define CELL_SIM800_FRONT       2U
+
+/* The file of cell_tls_trust(). The module takes no other ending. */
+#define CELL_SIM800_TRUST       "cell_ca.crt"
+
+/* The volume to play with, 0 to 100. */
+#define CELL_SIM800_VOLUME      90
+
+/*
+ * ****************************************************************************************************
+ * Types
+ * ****************************************************************************************************
+*/
+
+#if (CELL_USE_FILE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief What came of a file so far.
+ */
+typedef struct
+{
+    uint32_t size;                     /**< Bytes of the file that are to come.                      */
+    uint32_t count;                    /**< Bytes that came, with the OK and what is in front.       */
+    uint8_t  first[CELL_SIM800_FRONT]; /**< The first two: a line end, or part of the file.          */
+    uint32_t front;                    /**< 2 when they are a line end, known at the end of the file. */
+
+} cell_sim800_file_t;
+#endif
+
+/*
+ * ****************************************************************************************************
+ * Global variables
+ * ****************************************************************************************************
+*/
+
+#if (CELL_USE_FILE != 0)
+static cell_sim800_file_t cell_sim800_file;
+#endif
+
+/*
+ * ****************************************************************************************************
+ * Private function prototypes
+ * ****************************************************************************************************
+*/
+
+#if (CELL_USE_TCP != 0)
+static void cell_sim800_on_bytes(atc_t *handle, const atc_message_t *message);
+static void cell_sim800_on_closed(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_CALL != 0)
+static void cell_sim800_on_key(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_FILE != 0)
+static void cell_sim800_on_file(atc_t *handle, const atc_message_t *message);
+#endif
+
+/*
+ * ****************************************************************************************************
+ * Constants
+ * ****************************************************************************************************
+*/
+
+const atc_event_t cell_module_events[] =
+{
+    CELL_EVENTS,
+    {"Call Ready", cell_on_check},
+    {"SMS Ready", cell_on_check},
+    {"*PSNWID:", cell_on_check},
+    {"*PSUTTZ:", cell_on_check},
+    {"+CTZV:", cell_on_check},
+    {"DST:", cell_on_check},
+    {"+PDP: DEACT", cell_on_offline},
+#if (CELL_USE_SMS != 0)
+    {"+CMTI:", cell_on_sms},
+#endif
+#if (CELL_USE_CALL != 0)
+    CELL_CALL_EVENTS,
+    {"+DTMF:", cell_sim800_on_key},
+#endif
+#if (CELL_USE_TCP != 0)
+    {"+CIPRXGET: 1,<id>", cell_sim800_on_bytes},
+    {"+CIPRXGET: 2,<id>,<len>,<rest>", cell_on_data},
+    {"<id>CLOSED", cell_sim800_on_closed},
+#endif
+#if (CELL_USE_AUDIO != 0)
+    {"+CREC: 0", cell_on_played},
+#endif
+    {NULL, NULL},
+};
+
+/*
+ * ****************************************************************************************************
+ * Public function implementations
+ * ****************************************************************************************************
+*/
+
+/*****************************************************************************************************/
+/**
+ * @brief What it needs after a start, besides what all of them need.
+ */
+void cell_module_setup(void)
+{
+    /* The clock from the network. The module does so from its next start on, if that is saved. */
+    if ((cell_send("OK", CELL_ANSWER_MS, "AT+CLTS?") == CELL_ERR_NONE) &&
+        (cell_int(cell_find("+CLTS:"), 0U) == 0))
+    {
+        /* Everything is saved, but this one must not be: it is how a restart shows. */
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+CREG=0");
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+CLTS=1");
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT&W");
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+CREG=1");
+    }
+
+#if (CELL_USE_CALL != 0)
+    /* The keys pressed at the other end of a call. */
+    (void)cell_send("OK", CELL_ANSWER_MS, "AT+DDET=1");
+#endif
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Tell it to go off.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_off(void)
+{
+    return cell_send("NORMAL POWER DOWN", CELL_GONE_MS, "AT+CPOWD=1");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Go on the internet with cell.priv.apn.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_net_open(void)
+{
+    cell_err_t err;
+
+    /* From the start, whatever is left of the last time. Bytes that come are kept until asked for. */
+    (void)cell_module_net_close();
+    (void)cell_send("OK", CELL_ANSWER_MS, "AT+CIPMUX=1");
+    (void)cell_send("OK", CELL_ANSWER_MS, "AT+CIPRXGET=1");
+
+    err = cell_send("OK", CELL_NET_MS, "AT+CGATT=1");
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+CSTT=\"%s\",\"%s\",\"%s\"", cell.priv.apn,
+                        cell.priv.user, cell.priv.password);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_NET_MS, "AT+CIICR");
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Leave the internet.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_net_close(void)
+{
+    return cell_send("SHUT OK", CELL_GONE_MS, "AT+CIPSHUT");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the address there into cell.data.address.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_ERROR when there is none, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_net_address(void)
+{
+    /* It has no name and no OK. */
+    cell_err_t err = cell_send("<a>.<b>.<c>.<d>", CELL_ANSWER_MS, "AT+CIFSR");
+
+    if (err == CELL_ERR_NONE)
+    {
+        cell_text(cell.priv.answer, 0U, cell.data.address, sizeof(cell.data.address));
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Set the clock from a time server.
+ *
+ * @param[in] server  The server.
+ * @return CELL_ERR_NONE, CELL_ERR_REFUSED when it had no time, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_time_sync(const char *server)
+{
+    cell_err_t err;
+    int32_t    result;
+
+    /* It goes there by a way of its own, which may be open already. */
+    (void)cell_send("OK", CELL_ANSWER_MS, "AT+SAPBR=3,1,\"APN\",\"%s\"", cell.priv.apn);
+    (void)cell_send("OK", CELL_ANSWER_MS, "AT+SAPBR=3,1,\"USER\",\"%s\"", cell.priv.user);
+    (void)cell_send("OK", CELL_ANSWER_MS, "AT+SAPBR=3,1,\"PWD\",\"%s\"", cell.priv.password);
+    (void)cell_send("OK", CELL_NET_MS, "AT+SAPBR=1,1");
+    (void)cell_send("OK", CELL_ANSWER_MS, "AT+CNTPCID=1");
+
+    err = cell_send("OK", CELL_ANSWER_MS, "AT+CNTP=\"%s\",0", server);
+
+    if (err == CELL_ERR_NONE)
+    {
+        err    = cell_send("+CNTP:", CELL_NTP_MS, "AT+CNTP");
+        result = cell_int(cell_find("+CNTP:"), 0U);
+
+        if ((err == CELL_ERR_NONE) && (result != 1))
+        {
+            /* 1 is a good one here. */
+            cell.data.error = (uint16_t)result;
+            err             = CELL_ERR_REFUSED;
+        }
+    }
+
+    (void)cell_send("OK", CELL_NET_MS, "AT+SAPBR=0,1");
+
+    return err;
+}
+
+#if (CELL_USE_TCP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Connect.
+ *
+ * @param[in] id    The connection.
+ * @param[in] host  The server.
+ * @param[in] port  Its port.
+ * @param[in] tls   true for an encrypted one.
+ * @return CELL_ERR_NONE, CELL_ERR_REFUSED when the server is not there, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_tcp_open(uint8_t id, const char *host, uint16_t port, bool tls)
+{
+    /* For the next one to connect. Older firmware cannot do it, and does not know the command. */
+    cell_err_t err = cell_send("OK", CELL_ANSWER_MS, "AT+CIPSSL=%d", tls ? 1 : 0);
+    char       expect[64];
+
+    cell.priv.tcp[id].session = id;
+
+    if (!tls)
+    {
+        err = CELL_ERR_NONE;
+    }
+    else if (err == CELL_ERR_NONE)
+    {
+        /* 0,1 is to take any certificate. */
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+SSLOPT=0,%d", cell.priv.tls_check ? 0 : 1);
+    }
+    else
+    {
+        err = (err == CELL_ERR_ERROR) ? CELL_ERR_UNSUPPORTED : err;
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* 0, CONNECT OK. With its number, as another one may be closed meanwhile. */
+        (void)snprintf(expect, sizeof(expect), "%u<,>CONNECT OK|%u<,>CONNECT FAIL|%u<,>CLOSED", id, id,
+                       id);
+
+        err = cell_send(expect, CELL_CONNECT_MS, "AT+CIPSTART=%u,\"TCP\",\"%s\",%u", id, host, port);
+
+        if ((err == CELL_ERR_ERROR) && (strstr(cell.priv.answer, "ERROR") == NULL))
+        {
+            err = CELL_ERR_REFUSED;
+        }
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send up to CELL_TCP_PIECE bytes. The server has them by the time it returns.
+ *
+ * @param[in]     id    The connection.
+ * @param[in]     data  The bytes.
+ * @param[in,out] len   How many, then how many went. It is all of them here.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_tcp_send(uint8_t id, const void *data, uint16_t *len)
+{
+    return cell_send_data(data, *len, "<id>SEND OK|<id>SEND FAIL", CELL_SEND_MS, "AT+CIPSEND=%u,%u", id,
+                          *len);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Get up to size bytes into the sink.
+ *
+ * @param[in] id    The connection.
+ * @param[in] size  How many at most.
+ * @return CELL_ERR_NONE, also when there are none, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_tcp_receive(uint8_t id, uint16_t size)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+CIPRXGET=2,%u,%u", id, size);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Close.
+ *
+ * @param[in] id  The connection.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_tcp_close(uint8_t id)
+{
+    return cell_send("<id>CLOSE OK", CELL_ANSWER_MS, "AT+CIPCLOSE=%u,1", id);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Give the module the certificate that servers have to be signed with.
+ *
+ * @param[in] certificate  The certificate, as text.
+ * @param[in] len          Its length.
+ * @return CELL_ERR_NONE, CELL_ERR_REFUSED when it is not a good one, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_trust(const char *certificate, uint16_t len)
+{
+    cell_err_t err = cell_module_file_write(CELL_SIM800_TRUST, certificate, len);
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("+SSLSETCERT:", CELL_FILE_MS, "AT+SSLSETCERT=\"%s\"",
+                        CELL_FOLDER CELL_SIM800_TRUST);
+        err = cell_reason(err, "+SSLSETCERT:", 0U);
+    }
+
+    return err;
+}
+#endif
+
+#if (CELL_USE_FILE != 0) || (CELL_USE_TCP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Write a file.
+ *
+ * @param[in] name  Its name.
+ * @param[in] data  The bytes.
+ * @param[in] len   How many.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_file_write(const char *name, const void *data, uint16_t len)
+{
+    cell_err_t err;
+
+    /* An old one goes first, or what it had more of would stay. */
+    (void)cell_send("OK", CELL_FILE_MS, "AT+FSDEL=%s%s", CELL_FOLDER, name);
+
+    err = cell_send("OK", CELL_FILE_MS, "AT+FSCREATE=%s%s", CELL_FOLDER, name);
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* From the beginning, and with 10 seconds for the bytes to come. */
+        err = cell_send_data(data, len, "OK", CELL_FILE_MS, "AT+FSWRITE=%s%s,0,%u,10", CELL_FOLDER, name,
+                             len);
+    }
+
+    return err;
+}
+#endif
+
+#if (CELL_USE_FILE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Read some of a file into the sink.
+ *
+ * @param[in] name    Its name.
+ * @param[in] offset  The first byte.
+ * @param[in] size    How many. The file has them, and the sink has room for them.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_file_read(const char *name, uint32_t offset, uint16_t size)
+{
+    cell_sim800_file_t *file = &cell_sim800_file;
+    uint32_t           start = HAL_GetTick();
+    uint32_t           count = 0U;
+    cell_err_t         err;
+
+    memset(file, 0, sizeof(*file));
+    file->size = size;
+
+    (void)snprintf(cell.priv.command, sizeof(cell.priv.command), "AT+FSREAD=%s%s,1,%u,%lu\r\n",
+                   CELL_FOLDER, name, size, (unsigned long)offset);
+
+    /* The bytes come without a word of how many there are, so everything is taken as it comes. */
+    err = (cell_err_t)atc_raw(&cell.priv.atc, cell_sim800_on_file);
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = (cell_err_t)atc_write(&cell.priv.atc, cell.priv.command);
+
+        while ((err == CELL_ERR_NONE) && (file->count < (file->size + CELL_SIM800_END + file->front)))
+        {
+            cell_rest();
+            (void)atc_process(&cell.priv.atc);
+
+            if (cell_over(start, CELL_FILE_MS))
+            {
+                err = CELL_ERR_TIMEOUT;
+            }
+        }
+
+        (void)atc_raw(&cell.priv.atc, NULL);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        if (file->front == 0U)
+        {
+            /* The first two are of the file, and the others lie where they do with a line end. */
+            count = (size < CELL_SIM800_FRONT) ? size : CELL_SIM800_FRONT;
+            memmove(&cell.priv.sink[count], cell.priv.sink, (size_t)size - count);
+            memcpy(cell.priv.sink, file->first, count);
+        }
+
+        cell.priv.sink_len = size;
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the size of a file.
+ *
+ * @param[in]  name  Its name.
+ * @param[out] size  Its size.
+ * @return CELL_ERR_NONE, CELL_ERR_ERROR when there is none, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_file_size(const char *name, uint32_t *size)
+{
+    cell_err_t err = cell_send("+FSFLSIZE:", CELL_FILE_MS, "AT+FSFLSIZE=%s%s", CELL_FOLDER, name);
+
+    *size = (uint32_t)cell_int(cell_find("+FSFLSIZE:"), 0U);
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Delete a file.
+ *
+ * @param[in] name  Its name.
+ * @return CELL_ERR_NONE, CELL_ERR_ERROR when there is none, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_file_delete(const char *name)
+{
+    return cell_send("OK", CELL_FILE_MS, "AT+FSDEL=%s%s", CELL_FOLDER, name);
+}
+#endif
+
+#if (CELL_USE_AUDIO != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Record into a file. The module takes the microphone, or the call while there is one.
+ *
+ * @param[in] name  The file.
+ * @param[in] call  true for the call.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_record(const char *name, bool call)
+{
+    if (call)
+    {
+        /* It cannot listen for keys and record at the same time. */
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+DDET=0");
+    }
+
+    /* What kind it is comes from the name. */
+    return cell_send("OK", CELL_ANSWER_MS, "AT+CREC=1,\"%s%s\",0", CELL_FOLDER, name);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Play a file. The module plays it into the call while there is one.
+ *
+ * @param[in] name  The file.
+ * @param[in] call  true for the call.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_play(const char *name, bool call)
+{
+    (void)call;
+
+    return cell_send("OK", CELL_ANSWER_MS, "AT+CREC=4,\"%s%s\",0,%d", CELL_FOLDER, name,
+                     CELL_SIM800_VOLUME);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Stop to record, or to play.
+ *
+ * @param[in] recording  true for a record.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_stop(bool recording)
+{
+    cell_err_t err;
+
+    if (recording)
+    {
+        /* The file is good once the module says how long it is. */
+        err = cell_send("+CREC: 2,", CELL_FILE_MS, "AT+CREC=2");
+#if (CELL_USE_CALL != 0)
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+DDET=1");
+#endif
+    }
+    else
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+CREC=5");
+    }
+
+    return err;
+}
+#endif
+
+/*
+ * ****************************************************************************************************
+ * Private function implementations
+ * ****************************************************************************************************
+*/
+
+#if (CELL_USE_TCP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Event: bytes have come for a connection.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +CIPRXGET: 1,0
+ */
+static void cell_sim800_on_bytes(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_tcp_mark(cell_int(message->line, 1U), false);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: the other end has closed a connection.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: 0, CLOSED
+ */
+static void cell_sim800_on_closed(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_tcp_mark(cell_int(message->line, 0U), true);
+}
+#endif
+
+#if (CELL_USE_CALL != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Event: a key was pressed at the other end of a call.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +DTMF: 5
+ */
+static void cell_sim800_on_key(atc_t *handle, const atc_message_t *message)
+{
+    char key[2];
+
+    (void)handle;
+
+    cell_text(message->line, 0U, key, sizeof(key));
+    cell_call_key(key[0]);
+}
+#endif
+
+#if (CELL_USE_FILE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Event: something came while a file is read. All of it does.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The bytes.
+ */
+static void cell_sim800_on_file(atc_t *handle, const atc_message_t *message)
+{
+    cell_sim800_file_t *file = &cell_sim800_file;
+    uint32_t           i;
+
+    (void)handle;
+
+    for (i = 0U; i < message->len; i++)
+    {
+        if (file->count < CELL_SIM800_FRONT)
+        {
+            file->first[file->count] = message->data[i];
+        }
+        else if ((file->count - CELL_SIM800_FRONT) < file->size)
+        {
+            cell.priv.sink[file->count - CELL_SIM800_FRONT] = message->data[i];
+        }
+        else
+        {
+            /* The line with OK. */
+        }
+
+        file->count++;
+
+        if (file->count == (file->size + CELL_SIM800_END))
+        {
+            /* The line is over here, unless two bytes more came in front of the file. */
+            file->front = (message->data[i] == (uint8_t)'\n') ? 0U : CELL_SIM800_FRONT;
+        }
+    }
+}
+#endif
+
+#endif /* CELL_MODULE */

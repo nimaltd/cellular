@@ -1,0 +1,860 @@
+/**
+ * @file        cell.h
+ * @brief       SMS, calls, TCP, HTTP, FTP and MQTT over 2G and 4G modules, on the STM32 HAL.
+ *
+ * @author      Nima Askari (NimaLTD)
+ * @website     https://nimaltd.com
+ * @email       nima.askari@gmail.com
+ * @github      https://www.github.com/nimaltd
+ * @linkedin    https://www.linkedin.com/in/nimaltd
+ * @youtube     https://www.youtube.com/@nimaltd
+ * @instagram   https://instagram.com/github.nimaltd
+ *
+ * @copyright   (c) 2026 Nima Askari (NimaLTD)
+ *              SPDX-License-Identifier: Apache-2.0
+ *              See LICENSE.md in the project root for the full license text.
+ */
+
+#ifndef CELL_H
+#define CELL_H
+
+/*
+ * ****************************************************************************************************
+ * Includes
+ * ****************************************************************************************************
+*/
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "atc.h"
+#include "cell_config.h"
+#include "cell_version.h"
+#include "main.h"
+#include "osal.h"
+
+/*
+ * ****************************************************************************************************
+ * Macros
+ * ****************************************************************************************************
+*/
+
+/** The modules CELL_MODULE can name. */
+#define CELL_MODULE_SIM800      1
+#define CELL_MODULE_SIM7600     2
+#define CELL_MODULE_A7670       3
+#define CELL_MODULE_QUECTEL     4
+
+/** The ways CELL_POWER can name. */
+#define CELL_POWER_SELF         1
+#define CELL_POWER_KEY          2
+#define CELL_POWER_SWITCH       3
+
+/*
+ * ****************************************************************************************************
+ * Configuration checks
+ * ****************************************************************************************************
+*/
+
+/* Checked here and never in cell_config.h. The part of that file between its USER
+   CODE markers is the user's and survives every update, so a check in it could be
+   edited away, and one added later would never reach it. */
+
+#ifndef CELL_MODULE
+#error "CELL_MODULE is not defined. Add it to cell_config.h"
+#elif (CELL_MODULE != CELL_MODULE_SIM800) && (CELL_MODULE != CELL_MODULE_SIM7600) && \
+      (CELL_MODULE != CELL_MODULE_A7670) && (CELL_MODULE != CELL_MODULE_QUECTEL)
+#error "CELL_MODULE must be one of the CELL_MODULE_ values listed in cell_config.h"
+#endif
+
+#ifndef CELL_POWER
+#error "CELL_POWER is not defined. Add it to cell_config.h"
+#elif (CELL_POWER != CELL_POWER_SELF) && (CELL_POWER != CELL_POWER_KEY) && \
+      (CELL_POWER != CELL_POWER_SWITCH)
+#error "CELL_POWER must be one of the CELL_POWER_ values listed in cell_config.h"
+#elif (CELL_POWER != CELL_POWER_SELF) && \
+      (!defined(CELL_POWER_PORT) || !defined(CELL_POWER_PIN) || !defined(CELL_POWER_LEVEL))
+#error "CELL_POWER_PORT, CELL_POWER_PIN or CELL_POWER_LEVEL is not defined. Add it to cell_config.h"
+#endif
+
+#ifndef CELL_AUTO_ON
+#error "CELL_AUTO_ON is not defined. Add it to cell_config.h"
+#elif (CELL_AUTO_ON != 0) && (CELL_AUTO_ON != 1)
+#error "CELL_AUTO_ON must be 0 or 1"
+#endif
+
+#if !defined(CELL_USE_SMS) || !defined(CELL_USE_CALL) || !defined(CELL_USE_TCP) || \
+    !defined(CELL_USE_HTTP) || !defined(CELL_USE_FTP) || !defined(CELL_USE_MQTT) || \
+    !defined(CELL_USE_FILE) || !defined(CELL_USE_AUDIO)
+#error "One of the CELL_USE_ settings is not defined. Add it to cell_config.h"
+#elif ((CELL_USE_HTTP != 0) || (CELL_USE_FTP != 0) || (CELL_USE_MQTT != 0)) && (CELL_USE_TCP == 0)
+#error "CELL_USE_HTTP, CELL_USE_FTP and CELL_USE_MQTT need CELL_USE_TCP"
+#endif
+
+#if (CELL_USE_SMS != 0)
+#ifndef CELL_SMS_SIZE
+#error "CELL_SMS_SIZE is not defined. Add it to cell_config.h"
+#elif CELL_SMS_SIZE < 32U
+#error "CELL_SMS_SIZE must be at least 32"
+#endif
+#endif
+
+#if (CELL_USE_MQTT != 0)
+#ifndef CELL_MQTT_SIZE
+#error "CELL_MQTT_SIZE is not defined. Add it to cell_config.h"
+#elif (CELL_MQTT_SIZE < 64U) || (CELL_MQTT_SIZE > 32768U)
+#error "CELL_MQTT_SIZE must be 64 to 32768"
+#endif
+#endif
+
+/* Everything that depends on the settings is below them. */
+
+/** The smallest memory cell_init() takes. Half of it holds one line, and that of a message has 380. */
+#if (CELL_USE_SMS != 0)
+#define CELL_MEMORY_MIN         800U
+#else
+#define CELL_MEMORY_MIN         256U
+#endif
+
+/** Connections at a time. FTP takes two, HTTP and MQTT one each. */
+#define CELL_TCP_COUNT          6U
+
+/** Room for a phone number, or a name in its place, with its end. */
+#define CELL_NUMBER_SIZE        24U
+
+/** Parts of long messages that can wait for the rest of theirs. */
+#define CELL_SMS_PARTS          12U
+
+/** What the library itself has room for: a command, an answer, and a piece of HTTP or FTP. */
+#define CELL_COMMAND_SIZE       224U
+#define CELL_ANSWER_SIZE        ((CELL_USE_SMS != 0) ? 400U : 160U)
+#define CELL_STREAM_SIZE        128U
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+/*
+ * ****************************************************************************************************
+ * Types
+ * ****************************************************************************************************
+*/
+
+/*****************************************************************************************************/
+/**
+ * @brief What a call returns. The first nine are those of atc.
+ */
+typedef enum
+{
+    CELL_ERR_NONE        = 0,  /**< Done.                                                          */
+    CELL_ERR_INVALID     = 1,  /**< An argument out of range, or no cell_init() without an RTOS.   */
+    CELL_ERR_BUSY        = 2,  /**< Called from cell_idle_cb(), or what it needs is in use.        */
+    CELL_ERR_UART        = 3,  /**< The command did not go out.                                    */
+    CELL_ERR_TIMEOUT     = 4,  /**< No answer in time, or nothing came in the time you gave.       */
+    CELL_ERR_ERROR       = 5,  /**< The module refused. cell.data.error has the reason it gave.    */
+    CELL_ERR_SIZE        = 6,  /**< It worked, but the answer is longer than its room, and cut.    */
+    CELL_ERR_LOST        = 7,  /**< Bytes were lost on the way in: a slow loop, or it hangs.       */
+    CELL_ERR_MUTEX       = 8,  /**< The RTOS could not make or take the mutex, or no cell_init().  */
+    CELL_ERR_OFF         = 9,  /**< The module is off, or does not answer.                         */
+    CELL_ERR_SIM         = 10, /**< No SIM card, or it does not work.                              */
+    CELL_ERR_PIN         = 11, /**< The SIM card wants a PIN or a PUK, or refused the PIN.         */
+    CELL_ERR_NETWORK     = 12, /**< Not registered, or not on the internet.                        */
+    CELL_ERR_CLOSED      = 13, /**< The connection is over.                                        */
+    CELL_ERR_REFUSED     = 14, /**< The server or the network said no. The reason is there too.    */
+    CELL_ERR_UNSUPPORTED = 15, /**< This module cannot do it.                                      */
+
+} cell_err_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief What cell_event_cb() is told.
+ */
+typedef enum
+{
+    CELL_EVENT_ON           = 1, /**< The module is on and set up.                                 */
+    CELL_EVENT_OFF          = 2, /**< It goes off, hangs or has restarted. If it holds the power of
+                                      your device, save now what has to stay.                      */
+    CELL_EVENT_REGISTERED   = 3, /**< A network has it: calls and messages work.                   */
+    CELL_EVENT_UNREGISTERED = 4, /**< No network has it any more.                                  */
+    CELL_EVENT_ONLINE       = 5, /**< It is on the internet.                                       */
+    CELL_EVENT_OFFLINE      = 6, /**< It is not any more.                                          */
+    CELL_EVENT_MQTT_CLOSED  = 7, /**< The MQTT server is gone. Connect again when online.          */
+    CELL_EVENT_PLAYED       = 8, /**< The file of cell_audio_play() has ended.                     */
+
+} cell_event_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief A date and a time.
+ */
+typedef struct
+{
+    uint16_t year;   /**< Such as 2026.                                                            */
+    uint8_t  month;  /**< 1 to 12.                                                                 */
+    uint8_t  day;    /**< 1 to 31.                                                                 */
+    uint8_t  hour;   /**< 0 to 23.                                                                 */
+    uint8_t  minute; /**< 0 to 59.                                                                 */
+    uint8_t  second; /**< 0 to 59.                                                                 */
+    int8_t   zone;   /**< Quarters of an hour from UTC: 14 is +3:30. The time has it in already.   */
+
+} cell_time_t;
+
+#if (CELL_USE_SMS != 0)
+/*****************************************************************************************************/
+/**
+ * @brief A message that came in.
+ */
+typedef struct
+{
+    char        number[CELL_NUMBER_SIZE]; /**< Who sent it: "+989121234567", or a name.            */
+    cell_time_t time;                     /**< When the network got it.                            */
+    bool        complete;                 /**< false when a part never came, or the text was cut.  */
+    char        text[CELL_SMS_SIZE];      /**< The text, in UTF-8.                                 */
+
+} cell_sms_t;
+#endif
+
+#if (CELL_USE_CALL != 0)
+/*****************************************************************************************************/
+/**
+ * @brief How a call goes.
+ */
+typedef enum
+{
+    CELL_CALL_NONE     = 0, /**< There is none, or it is over.              */
+    CELL_CALL_INCOMING = 1, /**< Somebody calls. Answer it, or end it.      */
+    CELL_CALL_DIALING  = 2, /**< Yours is on its way.                       */
+    CELL_CALL_RINGING  = 3, /**< It rings at the other end.                 */
+    CELL_CALL_ACTIVE   = 4, /**< You can talk.                              */
+    CELL_CALL_HELD     = 5, /**< On hold.                                   */
+
+} cell_call_t;
+#endif
+
+#if (CELL_USE_HTTP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief What an HTTP server said before the content.
+ */
+typedef struct
+{
+    uint16_t status; /**< 200 for a page that is there, 404 for none.               */
+    uint32_t length; /**< Bytes of content, UINT32_MAX when the server did not say. */
+
+} cell_http_t;
+#endif
+
+#if (CELL_USE_MQTT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief How to connect to an MQTT server. Set what you do not need to 0 or NULL.
+ */
+typedef struct
+{
+    const char *host;        /**< The server's name or address.                                    */
+    uint16_t   port;         /**< Its port. 1883 as a rule, 8883 with TLS.                         */
+    bool       tls;          /**< Encrypted.                                                       */
+    const char *id;          /**< Your device's name, one no other client of the server has.       */
+    const char *user;        /**< The user, NULL for none.                                         */
+    const char *password;    /**< The password, NULL for none.                                     */
+    uint16_t   keep_alive;   /**< Seconds without a word until the server takes you for gone, 60 for
+                                  example. 0 for never.                                            */
+    bool       keep_session; /**< The server keeps your topics, and what came while you were gone. */
+    const char *will_topic;  /**< Where the server tells the others that you are gone, or NULL.    */
+    const char *will_text;   /**< What it tells them.                                              */
+    uint8_t    will_qos;     /**< 0 or 1.                                                          */
+    bool       will_retain;  /**< It keeps that for those who come later.                          */
+
+} cell_mqtt_config_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief An MQTT message that came in, or a piece of one longer than CELL_MQTT_SIZE.
+ */
+typedef struct
+{
+    const char    *topic; /**< Its topic.                                                          */
+    const uint8_t *data;  /**< The bytes, with a '\0' behind them that is not counted.             */
+    uint16_t      len;    /**< How many are here.                                                  */
+    uint32_t      offset; /**< How many came before these. 0 with the first ones.                  */
+    uint32_t      left;   /**< How many more come after these. 0 with the last ones.               */
+    bool          retain; /**< The server had kept it.                                             */
+
+} cell_mqtt_message_t;
+#endif
+
+/*****************************************************************************************************/
+/**
+ * @brief What you may read at any time.
+ */
+typedef struct
+{
+    bool        on;                       /**< The module answers and is set up.                   */
+    bool        registered;               /**< A network has it.                                   */
+    bool        roaming;                  /**< One that is not its own.                            */
+    bool        online;                   /**< It is on the internet.                              */
+    uint8_t     signal;                   /**< How strong the network is, 0 to 100.                */
+    uint16_t    error;                    /**< The number of the last refusal, or 0.               */
+    char        network[24];              /**< The network's name.                                 */
+    char        address[16];              /**< Its IP address on the internet.                     */
+#if (CELL_USE_CALL != 0)
+    cell_call_t call;                     /**< How the call goes.                                  */
+    char        number[CELL_NUMBER_SIZE]; /**< Whom it is with.                                    */
+#endif
+#if (CELL_USE_MQTT != 0)
+    bool        mqtt;                     /**< The MQTT server is connected.                       */
+#endif
+
+} cell_data_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief What the module and the SIM card are. Filled by cell_on().
+ */
+typedef struct
+{
+    char model[24];   /**< Such as "SIMCOM_SIM800C".                   */
+    char version[40]; /**< Its firmware.                               */
+    char imei[16];    /**< The module's own number.                    */
+    char imsi[16];    /**< The SIM card's own number, not the phone's. */
+
+} cell_info_t;
+
+#if (CELL_USE_TCP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief The library's: one connection.
+ */
+typedef struct
+{
+    bool     open;    /**< It is somebody's.                                      */
+    bool     tls;     /**< Encrypted.                                             */
+    bool     waiting; /**< The module has bytes for it, or may have.              */
+    bool     closed;  /**< The other end closed it.                               */
+    uint8_t  session; /**< Its number in the module, when that is another.        */
+    uint32_t asked;   /**< HAL_GetTick() when the module was asked for bytes.     */
+
+} cell_tcp_t;
+#endif
+
+#if (CELL_USE_HTTP != 0) || (CELL_USE_FTP != 0) || (CELL_USE_MQTT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief The library's: a connection with some bytes of it, on their way out or in.
+ */
+typedef struct
+{
+    uint8_t    id;                     /**< The connection.                        */
+    cell_err_t err;                    /**< What went wrong on the way out.        */
+    uint16_t   len;                    /**< Bytes in data.                         */
+    uint16_t   pos;                    /**< The next one to read.                  */
+    uint8_t    data[CELL_STREAM_SIZE]; /**< The bytes.                             */
+
+} cell_stream_t;
+#endif
+
+#if (CELL_USE_SMS != 0)
+/*****************************************************************************************************/
+/**
+ * @brief The library's: a part of a long message that lies on the SIM card.
+ */
+typedef struct
+{
+    uint8_t  total;  /**< Parts the message has. 0 for a free row.     */
+    uint8_t  part;   /**< Which one this is, 1 for the first.          */
+    uint8_t  index;  /**< Where it lies.                               */
+    uint16_t ref;    /**< The number all parts of one message have.    */
+    uint32_t sender; /**< Made from the number of the sender.          */
+    uint32_t start;  /**< HAL_GetTick() when it was found.             */
+
+} cell_sms_part_t;
+#endif
+
+/*****************************************************************************************************/
+/**
+ * @brief What the library keeps for itself. Not yours to read or to change.
+ */
+typedef struct
+{
+    atc_t              atc;                        /**< The commands.                              */
+    osal_mutex_t       mutex;                      /**< Lets one call have the module at a time.   */
+
+    /* cell_init() begins with zeros from here on. */
+    UART_HandleTypeDef *huart;                     /**< The UART. NULL until cell_init().          */
+    uint8_t            *memory;                    /**< The user's, for atc.                       */
+    uint16_t           size;                       /**< Its size.                                  */
+    bool               idle;                       /**< cell_idle_cb() runs.                       */
+
+    char               command[CELL_COMMAND_SIZE]; /**< The command that goes out.                 */
+    char               answer[CELL_ANSWER_SIZE];   /**< What came back.                            */
+    uint8_t            *sink;                      /**< Where raw bytes go, NULL for nowhere.      */
+    uint16_t           sink_size;                  /**< The room there.                            */
+    uint16_t           sink_len;                   /**< How many came.                             */
+
+    bool               wanted;                     /**< The user wants it on.                      */
+    bool               down;                       /**< It said that it goes off.                  */
+    bool               gone;                       /**< And did so while this call used it.        */
+    bool               check;                      /**< Something changed. Ask now.                */
+    uint8_t            missed;                     /**< Times in a row that it did not answer.     */
+    uint32_t           checked;                    /**< HAL_GetTick() of the last look at it.      */
+    uint32_t           tried;                      /**< And of the last try to turn it on.         */
+    char               pin[9];                     /**< The PIN, for when it restarts.             */
+    bool               pin_refused;                /**< Never try that one again.                  */
+
+    bool               net;                        /**< The user wants the internet.               */
+    uint32_t           net_tried;                  /**< HAL_GetTick() of the last try to get it.   */
+    char               apn[64];                    /**< The way there.                             */
+    char               user[32];                   /**< The user for it.                           */
+    char               password[32];               /**< The password for it.                       */
+
+    bool               told_on;                    /**< What cell_event_cb() was told last.        */
+    bool               told_registered;            /**< And of the network.                        */
+    bool               told_online;                /**< And of the internet.                       */
+
+#if (CELL_USE_SMS != 0)
+    cell_sms_t         sms;                        /**< The message being read.                    */
+    bool               sms_ready;                  /**< It is to be handed to the user.            */
+    bool               sms_telling;                /**< cell_sms_cb() runs.                        */
+    uint8_t            sms_waiting[32];            /**< A bit for each place that may have one.    */
+    cell_sms_part_t    sms_parts[CELL_SMS_PARTS];  /**< Parts that wait for the others.            */
+    uint8_t            sms_ref;                    /**< The number of the last long one sent.      */
+#endif
+
+#if (CELL_USE_CALL != 0)
+    bool               ring;                       /**< There is a call, or was one just now.      */
+    uint32_t           ring_asked;                 /**< HAL_GetTick() when it was looked at.       */
+    cell_call_t        told_call;                  /**< What cell_call_cb() was told last.         */
+    char               keys[8];                    /**< Keys pressed at the other end.             */
+    uint8_t            key_in;                     /**< Where the next one goes.                   */
+    uint8_t            key_out;                    /**< The next one to tell of.                   */
+#endif
+
+#if (CELL_USE_TCP != 0)
+    cell_tcp_t         tcp[CELL_TCP_COUNT];        /**< The connections.                           */
+    bool               tls_check;                  /**< Check the server with the certificate.     */
+#endif
+
+#if (CELL_USE_HTTP != 0)
+    bool               http_open;                  /**< An exchange is under way.                  */
+    bool               http_chunked;               /**< The content comes in pieces.               */
+    bool               http_first;                 /**< And this will be the first one.            */
+    uint32_t           http_left;                  /**< Bytes still to come, of it or of a piece.  */
+    cell_stream_t      http;                       /**< Its connection.                            */
+#endif
+
+#if (CELL_USE_FTP != 0)
+    bool               ftp_open;                   /**< A server is there.                         */
+    bool               ftp_moving;                 /**< A file is on its way.                      */
+    uint8_t            ftp_data;                   /**< The connection of the file.                */
+    char               ftp_host[64];               /**< The server.                                */
+    cell_stream_t      ftp;                        /**< The connection of the commands.            */
+#endif
+
+#if (CELL_USE_MQTT != 0)
+    uint8_t             mqtt_id;                   /**< The connection.                            */
+    bool                mqtt_open;                 /**< It is there.                               */
+    bool                mqtt_reading;              /**< Somebody reads it.                         */
+    bool                mqtt_telling;              /**< cell_mqtt_cb() runs.                       */
+    uint8_t             mqtt_data[CELL_MQTT_SIZE + 1U]; /**< What came in, from the start of a packet. */
+    uint16_t            mqtt_len;                  /**< How many bytes.                            */
+    uint16_t            mqtt_body;                 /**< Where the content of a message begins, 0 while
+                                                        there is none.                             */
+    uint32_t            mqtt_skip;                 /**< Bytes to drop: too long to keep.           */
+    cell_mqtt_message_t mqtt_message;              /**< The message.                               */
+    uint16_t            mqtt_receipt;              /**< The number to confirm it with, or 0.       */
+    bool                mqtt_asking;               /**< Somebody waits for an answer.              */
+    uint8_t             mqtt_answer;               /**< Its kind, 0 once it is there.              */
+    uint8_t             mqtt_code;                 /**< What it says.                              */
+    uint16_t            mqtt_request;              /**< The number of the request.                 */
+    uint32_t            mqtt_keep;                 /**< Milliseconds until a sign of life, or 0.   */
+    uint32_t            mqtt_sent;                 /**< HAL_GetTick() of the last packet out.      */
+    bool                mqtt_pinged;               /**< A sign of life has no answer yet.          */
+    uint32_t            mqtt_ping;                 /**< HAL_GetTick() when it went out.            */
+    bool                told_mqtt;                 /**< What cell_event_cb() was told last.        */
+#endif
+
+#if (CELL_USE_AUDIO != 0)
+    bool               recording;                  /**< cell_audio_record() runs.                  */
+    bool               playing;                    /**< cell_audio_play() runs.                    */
+    bool               played;                     /**< It has ended, and nobody was told.         */
+#endif
+
+} cell_priv_t;
+
+/*****************************************************************************************************/
+/**
+ * @brief The module. There is one, the global cell, and it is the library's to fill.
+ */
+typedef struct
+{
+    cell_data_t data; /**< What you may read at any time. */
+    cell_info_t info; /**< What the module is.            */
+    cell_priv_t priv; /**< The library's own.             */
+
+} cell_t;
+
+/*
+ * ****************************************************************************************************
+ * Global variables
+ * ****************************************************************************************************
+*/
+
+/** The module: cell.data.signal, cell.info.imei and the like. */
+extern cell_t cell;
+
+/*
+ * ****************************************************************************************************
+ * Public function prototypes
+ * ****************************************************************************************************
+*/
+
+/*****************************************************************************************************/
+/**
+ * @brief Take the UART of the module, and start to receive into memory. Once, before anything else.
+ */
+cell_err_t cell_init(UART_HandleTypeDef *huart, uint8_t *memory, uint16_t size);
+
+/*****************************************************************************************************/
+/**
+ * @brief Keep the receiver going. Call it from HAL_UARTEx_RxEventCallback().
+ */
+void cell_irq(uint16_t size);
+
+/*****************************************************************************************************/
+/**
+ * @brief Look after the module and call your callbacks. In every pass of the loop, or in one task.
+ */
+void cell_process(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn the module on, and set it and the SIM card up.
+ */
+cell_err_t cell_on(const char *pin);
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn the module off.
+ */
+cell_err_t cell_off(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Wait until a network has the module.
+ */
+cell_err_t cell_register(uint32_t timeout_ms);
+
+/*****************************************************************************************************/
+/**
+ * @brief Go on the internet.
+ */
+cell_err_t cell_net_open(const char *apn, const char *user, const char *password);
+
+/*****************************************************************************************************/
+/**
+ * @brief Leave the internet.
+ */
+cell_err_t cell_net_close(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Read the module's clock, which the network sets.
+ */
+cell_err_t cell_time_get(cell_time_t *time);
+
+/*****************************************************************************************************/
+/**
+ * @brief Set the module's clock to UTC from a time server, for a network that does not set it.
+ */
+cell_err_t cell_time_sync(const char *server);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send a code such as *100# to the network, and get its text in UTF-8.
+ */
+cell_err_t cell_ussd(const char *code, char *answer, size_t size);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send any other AT command, as atc_command() does.
+ */
+cell_err_t cell_command(const char *command, const char *expect, char *answer, size_t size,
+                        uint32_t timeout_ms);
+
+/*****************************************************************************************************/
+/**
+ * @brief Something changed. Does nothing until you write your own.
+ */
+void cell_event_cb(cell_event_t event);
+
+/*****************************************************************************************************/
+/**
+ * @brief A call of the library waits, without an RTOS. Does nothing until you write your own.
+ */
+void cell_idle_cb(void);
+
+#if (CELL_USE_SMS != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Send a message of any length, in UTF-8.
+ */
+cell_err_t cell_sms_send(const char *number, const char *text);
+
+/*****************************************************************************************************/
+/**
+ * @brief A message came in. Does nothing until you write your own.
+ */
+void cell_sms_cb(const cell_sms_t *sms);
+#endif
+
+#if (CELL_USE_CALL != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Call a number.
+ */
+cell_err_t cell_call_dial(const char *number);
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer the call that comes in.
+ */
+cell_err_t cell_call_answer(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief End the call, or refuse the one that comes in.
+ */
+cell_err_t cell_call_end(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send the tones of keys during a call.
+ */
+cell_err_t cell_call_keys(const char *keys);
+
+/*****************************************************************************************************/
+/**
+ * @brief A call goes another way. Does nothing until you write your own.
+ */
+void cell_call_cb(cell_call_t call, const char *number);
+
+/*****************************************************************************************************/
+/**
+ * @brief A key was pressed at the other end. Does nothing until you write your own.
+ */
+void cell_call_key_cb(char key);
+#endif
+
+#if (CELL_USE_TCP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Connect to a server.
+ */
+cell_err_t cell_tcp_open(uint8_t *id, const char *host, uint16_t port, bool tls);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send bytes.
+ */
+cell_err_t cell_tcp_send(uint8_t id, const void *data, size_t len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the bytes there are, or wait for some.
+ */
+cell_err_t cell_tcp_receive(uint8_t id, void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms);
+
+/*****************************************************************************************************/
+/**
+ * @brief Close a connection.
+ */
+cell_err_t cell_tcp_close(uint8_t id);
+
+/*****************************************************************************************************/
+/**
+ * @brief Say who has to have signed the certificate of a server, for TLS from here on.
+ */
+cell_err_t cell_tls_trust(const char *certificate);
+#endif
+
+#if (CELL_USE_HTTP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Get a page as text.
+ */
+cell_err_t cell_http_get(const char *url, char *answer, size_t size, uint16_t *status);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send content to a page, and get what it says as text.
+ */
+cell_err_t cell_http_post(const char *url, const char *type, const void *content, size_t len,
+                          char *answer, size_t size, uint16_t *status);
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin an exchange of any kind, for content of any length.
+ */
+cell_err_t cell_http_open(const char *method, const char *url, const char *headers, const void *content,
+                          size_t len, cell_http_t *answer);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the next piece of the content.
+ */
+cell_err_t cell_http_read(void *data, uint16_t size, uint16_t *len);
+
+/*****************************************************************************************************/
+/**
+ * @brief End the exchange.
+ */
+cell_err_t cell_http_close(void);
+#endif
+
+#if (CELL_USE_FTP != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Connect to an FTP server.
+ */
+cell_err_t cell_ftp_open(const char *host, uint16_t port, const char *user, const char *password);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send a command of FTP: DELE, MKD, RMD or CWD, and its path.
+ */
+cell_err_t cell_ftp_command(const char *command, const char *path);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the size of a file.
+ */
+cell_err_t cell_ftp_size(const char *path, uint32_t *size);
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to get a file.
+ */
+cell_err_t cell_ftp_get(const char *path);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the next piece of it.
+ */
+cell_err_t cell_ftp_read(void *data, uint16_t size, uint16_t *len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to send a file, a new one or more of one that is there.
+ */
+cell_err_t cell_ftp_put(const char *path, bool append);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send the next piece of it.
+ */
+cell_err_t cell_ftp_write(const void *data, size_t len);
+
+/*****************************************************************************************************/
+/**
+ * @brief End the file, and learn whether the server has it.
+ */
+cell_err_t cell_ftp_end(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Leave the server.
+ */
+cell_err_t cell_ftp_close(void);
+#endif
+
+#if (CELL_USE_MQTT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Connect to an MQTT server.
+ */
+cell_err_t cell_mqtt_connect(const cell_mqtt_config_t *config);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send a message to a topic.
+ */
+cell_err_t cell_mqtt_publish(const char *topic, const void *data, size_t len, uint8_t qos, bool retain);
+
+/*****************************************************************************************************/
+/**
+ * @brief Ask for the messages of a topic.
+ */
+cell_err_t cell_mqtt_subscribe(const char *topic, uint8_t qos);
+
+/*****************************************************************************************************/
+/**
+ * @brief Ask for no more messages of a topic.
+ */
+cell_err_t cell_mqtt_unsubscribe(const char *topic);
+
+/*****************************************************************************************************/
+/**
+ * @brief Leave the MQTT server.
+ */
+cell_err_t cell_mqtt_disconnect(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief A message came in. Does nothing until you write your own.
+ */
+void cell_mqtt_cb(const cell_mqtt_message_t *message);
+#endif
+
+#if (CELL_USE_FILE != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Write a file in the module's memory, in place of one with that name.
+ */
+cell_err_t cell_file_write(const char *name, const void *data, uint16_t len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Read some of a file in the module's memory.
+ */
+cell_err_t cell_file_read(const char *name, uint32_t offset, void *data, uint16_t size, uint16_t *len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the size of a file in the module's memory.
+ */
+cell_err_t cell_file_size(const char *name, uint32_t *size);
+
+/*****************************************************************************************************/
+/**
+ * @brief Delete a file in the module's memory.
+ */
+cell_err_t cell_file_delete(const char *name);
+#endif
+
+#if (CELL_USE_AUDIO != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Record the microphone or the call into a file in the module's memory.
+ */
+cell_err_t cell_audio_record(const char *name, bool call);
+
+/*****************************************************************************************************/
+/**
+ * @brief Play a file of the module's memory, to the speaker or into the call.
+ */
+cell_err_t cell_audio_play(const char *name, bool call);
+
+/*****************************************************************************************************/
+/**
+ * @brief Stop to record or to play.
+ */
+cell_err_t cell_audio_stop(void);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CELL_H */
