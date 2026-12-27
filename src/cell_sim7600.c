@@ -46,6 +46,30 @@
 /* An OK that comes after the end of a command on some firmware. */
 #define CELL_SIM7600_LATE_MS    100U
 
+/* Bluetooth, in milliseconds: until it takes commands after it went on or off, and until the list of the
+   devices that have paired is over. For an empty list nothing comes. */
+#define CELL_SIM7600_BT_MS      10000U
+#define CELL_SIM7600_LIST_MS    1000U
+
+/* What it can ask before it pairs. It does not in the way it is set up here, but for the last one. */
+#define CELL_SIM7600_ASKS_CODE  1U      /* Both ends show the same number. Is it so? */
+#define CELL_SIM7600_ASKS_KEY   2U      /* The number the other device shows.        */
+#define CELL_SIM7600_ASKS_AGAIN 3U      /* May one pair again that has already?      */
+#define CELL_SIM7600_ASKS_PIN   6U      /* The PIN of the other device.              */
+
+/* How bytes go out: as characters in UCS2, or as they are. The most of them that fit into a command. */
+#if (CELL_MODULE == CELL_MODULE_A7670)
+#define CELL_SIM7600_BT_FRONT   "AT+BTSPPSEND={non-ascii}\""
+#define CELL_SIM7600_BT_BYTE    "%02X"
+#define CELL_SIM7600_BT_BACK    "\""
+#define CELL_SIM7600_BT_PIECE   96U
+#else
+#define CELL_SIM7600_BT_FRONT   "AT+BTSPPSEND="
+#define CELL_SIM7600_BT_BYTE    "%04X"
+#define CELL_SIM7600_BT_BACK    ""
+#define CELL_SIM7600_BT_PIECE   50U
+#endif
+
 /*
  * ****************************************************************************************************
  * Global variables
@@ -77,6 +101,13 @@ static void       cell_sim7600_on_tls_closed(atc_t *handle, const atc_message_t 
 #endif
 #if (CELL_USE_CALL != 0)
 static void       cell_sim7600_on_key(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_BT != 0)
+static cell_err_t cell_sim7600_bt_step(cell_err_t before, const char *expect, const char *command);
+static void       cell_sim7600_on_known(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_pairing(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_link(atc_t *handle, const atc_message_t *message);
+static void       cell_sim7600_on_text(atc_t *handle, const atc_message_t *message);
 #endif
 
 /*
@@ -113,6 +144,21 @@ const atc_event_t cell_module_events[] =
 #endif
 #if (CELL_USE_AUDIO != 0)
     {"+AUDIOSTATE: audio play stop", cell_on_played},
+#endif
+#if (CELL_USE_BT != 0)
+    {"+BTSCAN: 0,", cell_on_bt_found},
+    {"+BTSCAN:", cell_on_bt_scanned},
+    {"+BTPAIRED:", cell_sim7600_on_known},
+    {"+BTPAIRING:", cell_sim7600_on_pairing},
+    {"+BTPAIR:", cell_on_bt_paired},
+    {"+BTSPPCONN: 0", cell_sim7600_on_link},
+    {"+BTSPPCONN: 0,", cell_sim7600_on_link},
+    {"+BTSPPCONN: 1,", cell_sim7600_on_link},
+#if (CELL_MODULE == CELL_MODULE_A7670)
+    {"+BTSPPRECV: <len>,", cell_sim7600_on_text},
+#else
+    {"+BTSPPRECV:", cell_sim7600_on_text},
+#endif
 #endif
     {NULL, NULL},
 };
@@ -526,6 +572,200 @@ cell_err_t cell_module_stop(bool recording)
 }
 #endif
 
+#if (CELL_USE_BT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Turn Bluetooth on with cell.priv.bt_name.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a module without it, and for a PIN, or another CELL_ERR_
+ *         value.
+ */
+cell_err_t cell_module_bt_on(void)
+{
+    cell_err_t err = CELL_ERR_UNSUPPORTED;
+
+    /* It has no PIN of its own. To go on without one would let in who should not. */
+    if (cell.priv.bt_pin[0] == '\0')
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER?");
+        err = (err == CELL_ERR_ERROR) ? CELL_ERR_UNSUPPORTED : err;
+    }
+
+    if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+BTPOWER:"), 0U) == 1))
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER=0");
+    }
+
+    /* 3 is a device without a display and without keys: the other end does not ask, and neither does the
+       module. */
+#if (CELL_MODULE == CELL_MODULE_A7670)
+    /* These two count from the next start of Bluetooth on. */
+    err = cell_sim7600_bt_step(err, "OK", "AT+BTHOST=%s");
+    err = cell_sim7600_bt_step(err, "OK", "AT+BTIOCAP=3");
+    err = cell_sim7600_bt_step(err, "OK", "AT+BTPOWER=1");
+#else
+    err = cell_sim7600_bt_step(err, "OK", "AT+BTPOWER=1");
+    err = cell_sim7600_bt_step(err, "OK", "AT+BTHOST=\"%s\"");
+    err = cell_sim7600_bt_step(err, "OK", "AT+BTIOCAP=3");
+#endif
+
+    return cell_sim7600_bt_step(err, "+BTSPPSRV: 1|+BTSPPSRV: 0", "AT+BTSPPSRV=1");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn it off.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_off(void)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER=0");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to look for devices, or stop.
+ *
+ * @param[in] on  true to begin.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_scan(bool on)
+{
+    /* 10 are seconds on SIM7600, and 13 seconds on A7670. The OK may come after them. */
+    return cell_send("OK", CELL_BT_SCAN_MS, on ? "AT+BTSCAN=1,0,10" : "AT+BTSCAN=0");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to connect to cell.priv.bt_target.
+ *
+ * @return CELL_ERR_NONE when it is on its way, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_connect(void)
+{
+    uint8_t    id;
+    cell_err_t err = cell_bt_meet(&id);
+
+    if (err == CELL_ERR_NONE)
+    {
+        cell.priv.bt_waits = CELL_BT_LINK;
+        err                = cell_send("OK", CELL_ANSWER_MS, "AT+BTSPPCONN=1,%u", id);
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Close the connection.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_disconnect(void)
+{
+    return cell_send("+BTSPPCONN:", CELL_ANSWER_MS, "AT+BTSPPCONN=0");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send some bytes.
+ *
+ * @param[in]     data  The bytes.
+ * @param[in,out] len   How many, then how many went.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_send(const void *data, uint16_t *len)
+{
+    const uint8_t *bytes = data;
+    char          *text  = cell.priv.command;
+    size_t        size   = sizeof(cell.priv.command);
+    int           length;
+    uint16_t      i;
+
+    *len = (*len < CELL_SIM7600_BT_PIECE) ? *len : (uint16_t)CELL_SIM7600_BT_PIECE;
+
+    /* Straight into the command. Its room is what CELL_SIM7600_BT_PIECE was made for. */
+    length = snprintf(text, size, "%s", CELL_SIM7600_BT_FRONT);
+
+    for (i = 0U; i < *len; i++)
+    {
+        length += snprintf(&text[length], size - (size_t)length, CELL_SIM7600_BT_BYTE, bytes[i]);
+    }
+
+    (void)snprintf(&text[length], size - (size_t)length, "%s", CELL_SIM7600_BT_BACK);
+
+    return cell_run(text, NULL, 0U, "+BTSPPSEND: 1|+BTSPPSEND: 0", cell.priv.answer,
+                    sizeof(cell.priv.answer), CELL_SEND_MS);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Forget every device that has paired.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_forget(void)
+{
+    cell_err_t err = CELL_ERR_NONE;
+    uint8_t    id;
+
+    (void)cell_module_bt_known();
+
+    /* The last one first, as those behind one that goes move up. */
+    for (id = cell.priv.bt_known; (id > 0U) && (err == CELL_ERR_NONE); id--)
+    {
+        err = cell_send("+BTUNPAIR: 1|+BTUNPAIR: 0", CELL_ANSWER_MS, "AT+BTUNPAIR=%u", id);
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer what the module wants to know.
+ *
+ * @param[in] what  One of CELL_SIM7600_ASKS_CODE and those below it, which the answer begins with.
+ */
+void cell_module_bt_answer(uint8_t what)
+{
+    if ((what == CELL_SIM7600_ASKS_CODE) || (what == CELL_SIM7600_ASKS_AGAIN))
+    {
+        /* Nobody is here to compare the numbers. */
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTPAIR=%u,1", what);
+    }
+    else if (cell.priv.bt_key[0] != '\0')
+    {
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTPAIR=%u,1,%s", what, cell.priv.bt_key);
+    }
+    else
+    {
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTPAIR=%u,0", what);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Find cell.priv.bt_target among the devices that have paired, and count them.
+ *
+ * @return Its number, 0 when it is not one of them.
+ */
+uint8_t cell_module_bt_known(void)
+{
+    cell.priv.bt_id    = 0U;
+    cell.priv.bt_known = 0U;
+    cell.priv.bt_waits = CELL_BT_LIST;
+
+    /* The list comes after the OK. */
+    if (cell_send("OK", CELL_ANSWER_MS, "AT+BTPAIRED?") == CELL_ERR_NONE)
+    {
+        (void)cell_bt_until(CELL_SIM7600_LIST_MS);
+    }
+
+    return cell.priv.bt_id;
+}
+#endif
+
 /*
  * ****************************************************************************************************
  * Private function implementations
@@ -743,6 +983,165 @@ static void cell_sim7600_on_key(atc_t *handle, const atc_message_t *message)
     cell_text(message->line, 0U, key, sizeof(key));
     cell_call_key(key[0]);
 }
+#endif
+
+#if (CELL_USE_BT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Do one step of cell_module_bt_on(), again and again while Bluetooth is not ready for it.
+ *
+ * @param[in] before   How the step before it went. Nothing is done after one that failed.
+ * @param[in] expect   What ends the command.
+ * @param[in] command  The command, with %s where the name goes.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+static cell_err_t cell_sim7600_bt_step(cell_err_t before, const char *expect, const char *command)
+{
+    uint32_t   start = HAL_GetTick();
+    bool       again = (before == CELL_ERR_NONE);
+    cell_err_t err   = before;
+
+    while (again)
+    {
+        err   = cell_send(expect, CELL_ANSWER_MS, command, cell.priv.bt_name);
+        again = (err == CELL_ERR_ERROR) && !cell_over(start, CELL_SIM7600_BT_MS);
+
+        if (again)
+        {
+            cell_wait(CELL_ASK_MS);
+        }
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a device that has paired.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with how many there are first: +BTPAIRED: 2, 1, My phone,
+ *                         00:1A:7D:DA:71:10
+ */
+static void cell_sim7600_on_known(atc_t *handle, const atc_message_t *message)
+{
+    uint8_t id = (uint8_t)cell_int(message->line, 1U);
+    char    address[CELL_BT_ADDRESS_SIZE];
+
+    (void)handle;
+
+    (void)cell_bt_behind(message->line, 2U, address);
+    cell.priv.bt_known = (uint8_t)cell_int(message->line, 0U);
+
+    if (strcmp(address, cell.priv.bt_target) == 0)
+    {
+        cell.priv.bt_id = id;
+    }
+
+    if (id == cell.priv.bt_known)
+    {
+        cell_bt_done(CELL_BT_LIST);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: another device wants to pair, or answers that we want to.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BTPAIRING: 1, My phone, 00:1A:7D:DA:71:10, 623850
+ */
+static void cell_sim7600_on_pairing(atc_t *handle, const atc_message_t *message)
+{
+    int32_t what = cell_int(message->line, 0U);
+
+    (void)handle;
+
+    /* The others only say how it goes on. */
+    if (((what >= (int32_t)CELL_SIM7600_ASKS_CODE) && (what <= (int32_t)CELL_SIM7600_ASKS_AGAIN)) ||
+        (what == (int32_t)CELL_SIM7600_ASKS_PIN))
+    {
+        cell.priv.bt_asks = (uint8_t)what;
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a connection is there, is over, or could not be made.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BTSPPCONN: 1, 990, 00:1A:7D:DA:71:10, or a 0
+ */
+static void cell_sim7600_on_link(atc_t *handle, const atc_message_t *message)
+{
+    char address[CELL_BT_ADDRESS_SIZE];
+
+    (void)handle;
+
+    (void)cell_bt_behind(message->line, 1U, address);
+
+    /* A7670 says 1,7 for one that it could not make. */
+    if ((cell_int(message->line, 0U) == 1) && (address[0] != '\0'))
+    {
+        cell_bt_linked(address, true);
+    }
+    else
+    {
+        cell_bt_unlinked();
+    }
+}
+
+#if (CELL_MODULE == CELL_MODULE_A7670)
+/*****************************************************************************************************/
+/**
+ * @brief Event: bytes have come.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The bytes, after +BTSPPRECV: 24,
+ */
+static void cell_sim7600_on_text(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_bt_put(message->data, message->len);
+}
+#else
+/*****************************************************************************************************/
+/**
+ * @brief Event: bytes have come, each as a character in UCS2.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with the length in bytes first: +BTSPPRECV: 6, 004100420043
+ */
+static void cell_sim7600_on_text(atc_t *handle, const atc_message_t *message)
+{
+    const char *next = cell_value(message->line, 1U);
+    size_t     left  = strspn(next, CELL_BT_DIGITS) / 4U;
+    char       text[5];
+    uint32_t   code;
+    size_t     len;
+
+    (void)handle;
+
+    for (; left > 0U; left--)
+    {
+        code = ((uint32_t)cell_hex(next) << 8) | cell_hex(&next[2]);
+        next = &next[4];
+        len  = 1U;
+
+        /* A byte for a byte, as cell_module_bt_send() does it. More than that can only be a character. */
+        text[0] = (char)code;
+
+        if (code > UINT8_MAX)
+        {
+            len = 0U;
+            (void)cell_utf8(text, sizeof(text), &len, code);
+        }
+
+        cell_bt_put(text, len);
+    }
+}
+#endif
 #endif
 
 #endif /* CELL_MODULE */

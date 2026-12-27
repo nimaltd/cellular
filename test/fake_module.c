@@ -119,6 +119,17 @@ static uint64_t off_at;
 static uint64_t pressed_at;
 static uint64_t pin_at;            /* When the card has thought about it.  */
 
+/* Its Bluetooth. */
+static uint64_t bt_ready_at;       /* When it takes commands.              */
+static uint32_t bt_asking;         /* Whom it has asked about, to pair.    */
+static uint32_t bt_calling;        /* And who wants to connect.            */
+static bool     bt_ours;           /* We have asked that one to pair.      */
+static bool     bt_heard_word;     /* What comes is told.                  */
+static bool     bt_serves;         /* Others can connect.                  */
+static unsigned bt_mode;           /* What it has to ask with.             */
+static unsigned bt_next_mode;      /* The same, and the PIN, once it has   */
+static char     bt_next_pin[8];    /* been off.                            */
+
 static char     heard[HEARD_SIZE];
 static uint32_t heard_len;
 static rule_t   rules[RULES];
@@ -222,6 +233,8 @@ static void go_off(void)
     told_len    = 0U;
 
     drop_connections(FAKE_CONNECTIONS);
+    fake.bt_on     = false;
+    fake.bt_linked = FAKE_NEAR;
 }
 
 /* It runs from now on, with everything as it was saved. */
@@ -772,6 +785,782 @@ static bool obey_all(void)
     }
 
     return done;
+}
+
+/*
+ * ****************************************************************************************************
+ * The module's Bluetooth
+ * ****************************************************************************************************
+*/
+
+/* It takes commands. It does not at once when it was turned on. */
+static bool bt_ready(void)
+{
+    return fake.bt_on && (now >= bt_ready_at);
+}
+
+static void bt_power(bool on)
+{
+    fake.bt_on     = on;
+    fake.bt_linked = FAKE_NEAR;
+    bt_ready_at    = now + 700000U;
+    bt_asking      = FAKE_NEAR;
+    bt_calling     = FAKE_NEAR;
+
+    if (on)
+    {
+        /* These two count from now on. */
+        (void)snprintf(fake.bt_pin, sizeof(fake.bt_pin), "%s", bt_next_pin);
+        bt_mode = bt_next_mode;
+    }
+}
+
+/* An address as the module writes it. */
+static const char *bt_address(uint32_t near)
+{
+    static char text[18];
+    size_t      len = 0U;
+
+    for (const char *c = fake.near[near].address; *c != '\0'; c++)
+    {
+        if ((*c != ':') || !IS_QUECTEL)
+        {
+            text[len++] = (char)((IS_SIM7600 || (*c < 'A') || (*c > 'F')) ? *c : (*c + 0x20));
+        }
+    }
+
+    text[len] = '\0';
+
+    return text;
+}
+
+/* Its number among those that have paired, 0 for none. */
+static uint32_t bt_place(uint32_t near)
+{
+    uint32_t place = 0U;
+
+    for (uint32_t i = 0U; i < fake.bt_paired_count; i++)
+    {
+        place = (fake.bt_paired[i] == near) ? (i + 1U) : place;
+    }
+
+    return place;
+}
+
+/* The devices that are near, one of them twice, over some ten seconds. */
+static void bt_search(void)
+{
+    if (IS_QUECTEL)
+    {
+        line("+QBTINQSTATE: 1");
+    }
+
+    for (uint32_t i = 0U; i <= fake.near_count; i++)
+    {
+        uint32_t    near = (i < fake.near_count) ? i : 0U;
+        const char *text = fake.near[near].name;
+
+        wait_us += 1500000U;
+
+        if ((fake.near_count == 0U) || fake.near[near].away)
+        {
+            /* Nobody. */
+        }
+        else if (IS_SIM800)
+        {
+            line("+BTSCAN: 0,%u,\"%s\",%s,-55", (unsigned)(near + 1U), text, bt_address(near));
+        }
+        else if (IS_A7670)
+        {
+            line("+BTSCAN: 0,%u,%s,%s,178", (unsigned)(near + 1U), text, bt_address(near));
+        }
+        else if (IS_SIM7600)
+        {
+            line("+BTSCAN: 0, %u, %s, %s, 186", (unsigned)(near + 1U), text, bt_address(near));
+        }
+        else
+        {
+            line("+QBTINQUIRY: \"%s\",50,%s", bt_address(near), text);
+        }
+    }
+
+    wait_us += 2500000U;
+
+    if (!fake.bt_endless)
+    {
+        line("%s", IS_QUECTEL ? "+QBTINQSTATE: 0" : fake.bt_ok_late ? "+BTSCAN:1" : "+BTSCAN: 1");
+    }
+}
+
+/* Both have made up their mind. */
+static void bt_pair(uint32_t near, bool good)
+{
+    if (good && (bt_place(near) == 0U))
+    {
+        fake.bt_paired[fake.bt_paired_count] = near;
+        fake.bt_paired_count++;
+    }
+
+    if (IS_QUECTEL)
+    {
+        line("+QBTBONDSTATE: \"%s\",%u", bt_address(near), good ? 2U : 0U);
+    }
+    else if (!good)
+    {
+        line("+BTPAIR: 0");
+    }
+    else if (IS_SIM800)
+    {
+        line("+BTPAIR: %lu,\"%s\",%s", (unsigned long)bt_place(near), fake.near[near].name, bt_address(near));
+    }
+    else
+    {
+        line(IS_A7670 ? "+BTPAIR: 1,%s,%s" : "+BTPAIR: 1, %s, %s", fake.near[near].name, bt_address(near));
+    }
+}
+
+/* A connection is there, or could not be made. */
+static void bt_link(uint32_t near, bool good, bool ours)
+{
+    fake.bt_linked = good ? near : FAKE_NEAR;
+    bt_heard_word  = ours || !IS_SIM800 || fake.bt_plain;
+
+    if (IS_QUECTEL)
+    {
+        if (good)
+        {
+            line("+QBTSPPSCON: \"%s\"", bt_address(near));
+        }
+    }
+    else if (IS_SIM800)
+    {
+        if (good)
+        {
+            line("+BTCONNECT: 1,\"%s\",%s,\"SPP\"", fake.near[near].name, bt_address(near));
+        }
+        else
+        {
+            line("+BTCONNECT: 0");
+        }
+    }
+    else if (good)
+    {
+        line(IS_A7670 ? "+BTSPPCONN: 1,990,%s" : "+BTSPPCONN: 1, 990, %s", bt_address(near));
+    }
+    else
+    {
+        line("%s", IS_A7670 ? "+BTSPPCONN: 1,7" : "+BTSPPCONN: 0");
+    }
+}
+
+/* One that has paired wants to connect. */
+static void bt_call(uint32_t near)
+{
+    if (IS_SIM800)
+    {
+        bt_calling = near;
+        line("+BTCONNECTING: \"%s\",\"SPP\"", bt_address(near));
+    }
+    else
+    {
+        bt_link(near, true, false);
+    }
+}
+
+static void bt_unlink(void)
+{
+    uint32_t near = fake.bt_linked;
+
+    fake.bt_linked = FAKE_NEAR;
+
+    if (IS_SIM800)
+    {
+        line("+BTDISCONN: \"%s\",%s,\"SPP\"", fake.near[near].name, bt_address(near));
+    }
+    else if (IS_SIM7600)
+    {
+        line("+BTSPPCONN: 0");
+    }
+    else
+    {
+        line("+QBTSPPSDCON: \"%s\"", bt_address(near));
+    }
+}
+
+#if !IS_QUECTEL
+/* We begin to pair with a device, and it may ask for something first. */
+static void bt_meet(uint32_t near)
+{
+    const fake_near_t *device = &fake.near[near];
+
+    slowly();
+
+    if (IS_SIM800)
+    {
+        bt_asking = near;
+        bt_ours   = true;
+        line((device->pin != NULL) ? "+BTPAIRING: \"%s\",%s" : "+BTPAIRING: \"%s\",%s,263153", device->name,
+             bt_address(near));
+    }
+    else if (device->pin != NULL)
+    {
+        /* A7670 has nothing for a PIN. */
+        if (IS_A7670)
+        {
+            bt_pair(near, false);
+        }
+        else
+        {
+            bt_asking = near;
+            bt_ours   = true;
+            line("+BTPAIRING: 6, %s, %s", device->name, bt_address(near));
+        }
+    }
+    else
+    {
+        /* Without a display and without keys it just works. */
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(3U, bt_mode, "it would ask for a code");
+        bt_pair(near, !device->shy);
+    }
+}
+
+/* The STM32 has said yes or no to a device. */
+static void bt_decide(bool yes, const char *pin)
+{
+    uint32_t near = bt_asking;
+
+    ends(near != FAKE_NEAR);
+
+    if (near != FAKE_NEAR)
+    {
+        const fake_near_t *device = &fake.near[near];
+        bool              good    = yes && !device->shy &&
+                                    ((device->pin == NULL) || (strcmp(device->pin, pin) == 0));
+
+        bt_asking = FAKE_NEAR;
+        slowly();
+        bt_pair(near, good);
+
+        if (good && !bt_ours)
+        {
+            bt_call(near);
+        }
+    }
+}
+#endif
+
+#if IS_SIM800
+/* The bytes for the other device have come. */
+static void bt_given(void)
+{
+    if (fake.send_says != NULL)
+    {
+        say(fake.send_says);
+        fake.send_says = NULL;
+    }
+    else
+    {
+        TEST_ASSERT_TRUE((fake.bt_got_len + given_len) <= sizeof(fake.bt_got));
+        memcpy(&fake.bt_got[fake.bt_got_len], given, given_len);
+        fake.bt_got_len += given_len;
+        line("SEND OK");
+    }
+}
+
+static bool obey_bt(void)
+{
+    bool     done = is("AT+BT");
+    unsigned a;
+    unsigned b;
+    char     text[64];
+
+    if (!done || fake.bt_none)
+    {
+        if (done)
+        {
+            ends(false);
+        }
+    }
+    else if (is_all("AT+BTSTATUS?"))
+    {
+        line("+BTSTATUS: %d", fake.bt_on ? (!bt_ready() ? 2 : (fake.bt_linked != FAKE_NEAR) ? 12 : 5)
+                                         : ((now < bt_ready_at) ? 1 : 0));
+
+        for (a = 0U; bt_ready() && (a < fake.bt_paired_count); a++)
+        {
+            line("P: %u,\"%s\",%s", a + 1U, fake.near[fake.bt_paired[a]].name, bt_address(fake.bt_paired[a]));
+        }
+
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BTPOWER=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE_MESSAGE((a == 1U) != fake.bt_on, "it is so already");
+        TEST_ASSERT_TRUE_MESSAGE(now >= bt_ready_at, "it is still at the last one");
+        ends(true);
+        bt_power(a == 1U);
+    }
+    else if (sscanf(told, "AT+BTHOST=%63[^\"]", text) == 1)
+    {
+        TEST_ASSERT_TRUE(strlen(text) <= 18U);
+        (void)snprintf(fake.bt_name, sizeof(fake.bt_name), "%s", text);
+        ends(bt_ready());
+    }
+    else if (is_all("AT+BTPAIRCFG=0") || (sscanf(told, "AT+BTPAIRCFG=1,%7[0-9]", text) == 1))
+    {
+        if (!fake.firmware_old)
+        {
+            (void)snprintf(bt_next_pin, sizeof(bt_next_pin), "%s", is_all("AT+BTPAIRCFG=0") ? "" : text);
+        }
+
+        ends(!fake.firmware_old);
+    }
+    else if (is_all("AT+BTVIS=1") || is_all("AT+BTSPPGET=0"))
+    {
+        fake.bt_visible = fake.bt_visible || is_all("AT+BTVIS=1");
+        ends(bt_ready());
+    }
+    else if (is_all("AT+BTSCAN=1,10"))
+    {
+        ends(bt_ready());
+        bt_search();
+    }
+    else if (is_all("AT+BTSCAN=0"))
+    {
+        ends(true);
+        line("+BTSCAN: 2");
+    }
+    else if (sscanf(told, "AT+BTPAIR=0,%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE((a > 0U) && (a <= fake.near_count));
+        ends(bt_place(a - 1U) == 0U);
+        bt_meet(a - 1U);
+    }
+    else if (sscanf(told, "AT+BTPAIR=1,%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE(a <= 1U);
+        bt_decide(a == 1U, "");
+    }
+    else if (sscanf(told, "AT+BTPAIR=2,%63s", text) == 1)
+    {
+        bt_decide(true, text);
+    }
+    else if (is_all("AT+BTUNPAIR=0"))
+    {
+        fake.bt_paired_count = 0U;
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BTCONNECT=%u,%u", &a, &b) == 2)
+    {
+        TEST_ASSERT_EQUAL_UINT32(4U, b);
+        TEST_ASSERT_TRUE((a > 0U) && (a <= fake.bt_paired_count));
+        ends(fake.bt_linked == FAKE_NEAR);
+        slowly();
+        a = fake.bt_paired[a - 1U];
+        bt_link(a, !fake.near[a].away && !fake.near[a].closed, true);
+    }
+    else if (sscanf(told, "AT+BTACPT=%u", &a) == 1)
+    {
+        ends(true);
+
+        if (bt_calling != FAKE_NEAR)
+        {
+            b          = bt_calling;
+            bt_calling = FAKE_NEAR;
+            slowly();
+
+            if (a == 1U)
+            {
+                bt_link(b, true, false);
+            }
+        }
+    }
+    else if (sscanf(told, "AT+BTDISCONN=%u", &a) == 1)
+    {
+        TEST_ASSERT_EQUAL_UINT32(1U, a);
+        ends(fake.bt_linked != FAKE_NEAR);
+        slowly();
+        bt_unlink();
+    }
+    else if (sscanf(told, "AT+BTSPPSEND=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE((a > 0U) && (a <= 1024U));
+
+        if ((fake.bt_linked != FAKE_NEAR) && bt_heard_word)
+        {
+            say("\r\n> ");
+            want(a, bt_given);
+        }
+        else
+        {
+            ends(false);
+        }
+    }
+    else
+    {
+        done = false;
+    }
+
+    return done;
+}
+#elif IS_QUECTEL
+static bool obey_bt(void)
+{
+    bool        done = is("AT+QBT");
+    unsigned    a;
+    uint32_t    near = FAKE_NEAR;
+    const char *text = strchr(told, '"');
+
+    if (!done || fake.bt_none)
+    {
+        if (done)
+        {
+            ends(false);
+        }
+    }
+    else if (is_all("AT+QBTPWR?"))
+    {
+        line("+QBTPWR: %u", fake.bt_on ? 4U : 0U);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+QBTPWR=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE((a == 0U) || (a == 4U));
+        fake.bt_visible = false;
+        bt_power(a == 4U);
+
+        /* It answers once that is done. */
+        bt_ready_at = now;
+        wait_us     = 700000U;
+        ends(true);
+    }
+    else if (is("AT+QBTNAME=0,\"") && (told[told_len - 1U] == '"'))
+    {
+        (void)snprintf(fake.bt_name, sizeof(fake.bt_name), "%.*s", (int)(told_len - 15U), &text[1]);
+        ends(bt_ready());
+    }
+    else if (is_all("AT+QBTSCANMODE=3"))
+    {
+        fake.bt_visible = true;
+        ends(bt_ready());
+    }
+    else if (is_all("AT+QBTINQUIRY=1"))
+    {
+        ends(bt_ready());
+        bt_search();
+    }
+    else if (is_all("AT+QBTINQUIRY=0"))
+    {
+        ends(true);
+    }
+    else if (is("AT+QBTSPPCONN=\"") && (told_len == 28U))
+    {
+        for (a = 0U; a < fake.near_count; a++)
+        {
+            near = (strncmp(&text[1], bt_address(a), 12U) == 0) ? a : near;
+        }
+
+        ends(fake.bt_linked == FAKE_NEAR);
+        slowly();
+
+        if ((near != FAKE_NEAR) && !fake.near[near].away)
+        {
+            bt_pair(near, !fake.near[near].shy);
+            bt_link(near, !fake.near[near].shy && !fake.near[near].closed, true);
+        }
+    }
+    else if (is_all("AT+QBTSPPDISCONN"))
+    {
+        ends(fake.bt_linked != FAKE_NEAR);
+        bt_unlink();
+    }
+    else if (is("AT+QBTSPPSENDDATA=\"") && (told[told_len - 1U] == '"'))
+    {
+        given_len = told_len - 20U;
+        TEST_ASSERT_TRUE((given_len > 0U) && (given_len <= 255U));
+        TEST_ASSERT_TRUE(strchr(&text[1], '"') == &told[told_len - 1U]);
+        memcpy(&fake.bt_got[fake.bt_got_len], &text[1], given_len);
+        fake.bt_got_len += (fake.bt_linked != FAKE_NEAR) ? given_len : 0U;
+        ends(fake.bt_linked != FAKE_NEAR);
+    }
+    else
+    {
+        done = false;
+    }
+
+    return done;
+}
+#else
+static void bt_forget(uint32_t place)
+{
+    fake.bt_paired_count--;
+    memmove(&fake.bt_paired[place - 1U], &fake.bt_paired[place],
+            (fake.bt_paired_count + 1U - place) * sizeof(fake.bt_paired[0]));
+}
+
+/* Two hexadecimal digits, or the test fails. */
+static uint8_t bt_hex(const char *text)
+{
+    unsigned byte;
+
+    TEST_ASSERT_EQUAL_INT(1, sscanf(text, "%2x", &byte));
+
+    return (uint8_t)byte;
+}
+
+static bool obey_bt(void)
+{
+    bool        done = is("AT+BT");
+    unsigned    a;
+    unsigned    b;
+    char        text[64] = "";
+    const char *next;
+
+    if (!done || fake.bt_none)
+    {
+        if (done)
+        {
+            ends(false);
+        }
+    }
+    else if (is_all("AT+BTPOWER?"))
+    {
+        line("+BTPOWER: %d", fake.bt_on ? 1 : 0);
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BTPOWER=%u", &a) == 1)
+    {
+        ends(true);
+        bt_power(a == 1U);
+        fake.bt_visible = (a == 1U);
+    }
+    else if (sscanf(told, IS_A7670 ? "AT+BTHOST=%63[^\"]" : "AT+BTHOST=\"%63[^\"]\"", text) == 1)
+    {
+        /* A7670 takes it at any time, but not for now. */
+        TEST_ASSERT_TRUE(!IS_A7670 || !fake.bt_on);
+        (void)snprintf(fake.bt_name, sizeof(fake.bt_name), "%s", text);
+        ends(IS_A7670 || bt_ready());
+    }
+    else if (sscanf(told, "AT+BTIOCAP=%u", &bt_next_mode) == 1)
+    {
+        TEST_ASSERT_TRUE(!IS_A7670 || !fake.bt_on);
+        bt_mode = IS_A7670 ? bt_mode : bt_next_mode;
+        line("+BTIOCAP: 1");
+        ends(IS_A7670 || bt_ready());
+    }
+    else if (is_all("AT+BTSPPSRV=1"))
+    {
+        bt_serves = bt_ready();
+
+        if (IS_A7670 && bt_serves)
+        {
+            line("+BTSPPSRV: 1");
+        }
+
+        ends(bt_serves);
+
+        if (!IS_A7670 && bt_serves)
+        {
+            slowly();
+            line("+BTSPPSRV: 1");
+        }
+    }
+    else if (is_all("AT+BTSCAN=1,0,10"))
+    {
+        if (!fake.bt_ok_late)
+        {
+            ends(bt_ready());
+        }
+
+        bt_search();
+
+        if (fake.bt_ok_late)
+        {
+            ends(bt_ready());
+        }
+    }
+    else if (is_all("AT+BTSCAN=0"))
+    {
+        ends(true);
+    }
+    else if (sscanf(told, "AT+BTPAIR=0,%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE((a > 0U) && (a <= fake.near_count));
+        ends(true);
+        bt_meet(a - 1U);
+    }
+    else if (sscanf(told, "AT+BTPAIR=%u,%u,%63s", &a, &b, text) >= 2)
+    {
+        TEST_ASSERT_TRUE((a <= 3U) || (a == 6U));
+        bt_decide(b == 1U, text);
+    }
+    else if (is_all("AT+BTPAIRED?"))
+    {
+        ends(true);
+        slowly();
+
+        for (a = 0U; a < fake.bt_paired_count; a++)
+        {
+            line(IS_A7670 ? "+BTPAIRED: %u,%u,%s,%s" : "+BTPAIRED: %u, %u, %s, %s",
+                 (unsigned)fake.bt_paired_count, a + 1U, fake.near[fake.bt_paired[a]].name,
+                 bt_address(fake.bt_paired[a]));
+        }
+    }
+    else if (sscanf(told, "AT+BTUNPAIR=%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE((a > 0U) && (a <= fake.bt_paired_count) && (fake.bt_linked == FAKE_NEAR));
+        bt_forget(a);
+        ends(true);
+        line("+BTUNPAIR: 1");
+    }
+    else if (sscanf(told, "AT+BTSPPCONN=1,%u", &a) == 1)
+    {
+        TEST_ASSERT_TRUE((a > 0U) && (a <= fake.bt_paired_count));
+        ends(fake.bt_linked == FAKE_NEAR);
+        slowly();
+        a = fake.bt_paired[a - 1U];
+        bt_link(a, !fake.near[a].away && !fake.near[a].closed, true);
+    }
+    else if (is_all("AT+BTSPPCONN=0"))
+    {
+        ends(fake.bt_linked != FAKE_NEAR);
+        slowly();
+        bt_unlink();
+    }
+    else if (is(IS_A7670 ? "AT+BTSPPSEND={non-ascii}\"" : "AT+BTSPPSEND="))
+    {
+        next = &told[IS_A7670 ? 25 : 13];
+        a    = IS_A7670 ? 2U : 4U;
+        b    = (unsigned)strspn(next, "0123456789ABCDEF") / a;
+        TEST_ASSERT_TRUE((b > 0U) && ((b * a) <= 400U));
+        TEST_ASSERT_EQUAL_STRING(IS_A7670 ? "\"" : "", &next[b * a]);
+
+        for (; (fake.bt_linked != FAKE_NEAR) && (b > 0U); b--)
+        {
+            TEST_ASSERT_TRUE(IS_A7670 || (bt_hex(next) == 0U));
+            fake.bt_got[fake.bt_got_len] = bt_hex(&next[a - 2U]);
+            fake.bt_got_len++;
+            next = &next[a];
+        }
+
+        ends(fake.bt_linked != FAKE_NEAR);
+
+        if (fake.bt_linked != FAKE_NEAR)
+        {
+            slowly();
+            line("+BTSPPSEND: 1");
+        }
+    }
+    else
+    {
+        done = false;
+    }
+
+    return done;
+}
+#endif
+
+uint32_t fake_near(const char *near_name, const char *address, const char *pin)
+{
+    fake_near_t *device = &fake.near[fake.near_count];
+
+    TEST_ASSERT_TRUE(fake.near_count < FAKE_NEAR);
+    device->name    = near_name;
+    device->address = address;
+    device->pin     = pin;
+    fake.near_count++;
+
+    return fake.near_count - 1U;
+}
+
+void fake_bt_connect(uint32_t near, const char *pin)
+{
+    wait_us = 0U;
+    TEST_ASSERT_TRUE_MESSAGE(bt_ready() && fake.bt_visible && (IS_SIM800 || IS_QUECTEL || bt_serves),
+                             "nobody can see it");
+
+    if (bt_place(near) != 0U)
+    {
+        bt_call(near);
+    }
+    else if (IS_SIM800 && (fake.bt_pin[0] == '\0'))
+    {
+        /* It wants to know whether that is right. */
+        bt_asking = near;
+        bt_ours   = false;
+        line("+BTPAIRING: \"%s\",%s,263153", fake.near[near].name, bt_address(near));
+    }
+    else
+    {
+        bool good = (pin == NULL) ? (fake.bt_pin[0] == '\0') : (strcmp(pin, fake.bt_pin) == 0);
+
+        bt_pair(near, good);
+
+        if (good)
+        {
+            bt_call(near);
+        }
+    }
+}
+
+void fake_bt_send(const void *data, size_t len)
+{
+    const uint8_t *bytes = data;
+    size_t        most   = IS_A7670 ? 200U : IS_SIM7600 ? 50U : IS_QUECTEL ? 255U : 1000U;
+
+    wait_us = 0U;
+    TEST_ASSERT_TRUE(fake.bt_linked != FAKE_NEAR);
+
+    if (!bt_heard_word)
+    {
+        /* Until then it takes everything for commands, and tells nobody. */
+        bt_heard_word = (len == strlen(FAKE_WORD)) && (memcmp(data, FAKE_WORD, len) == 0);
+        len           = bt_heard_word ? len : 0U;
+    }
+
+    while (len > 0U)
+    {
+        size_t part = (len < most) ? len : most;
+
+        if (IS_SIM800 || IS_A7670)
+        {
+            char head[32];
+
+            (void)snprintf(head, sizeof(head), IS_SIM800 ? "\r\n+BTSPPDATA: 1,%u," : "\r\n+BTSPPRECV: %u,",
+                           (unsigned)part);
+            say(head);
+            say_bytes(bytes, part);
+            say("\r\n");
+        }
+        else if (IS_SIM7600)
+        {
+            char text[256];
+            int  used = snprintf(text, sizeof(text), "\r\n+BTSPPRECV: %u, ", (unsigned)(part * 2U));
+
+            for (size_t i = 0U; i < part; i++)
+            {
+                used += snprintf(&text[used], sizeof(text) - (size_t)used, "%04X", bytes[i]);
+            }
+
+            say(text);
+            say("\r\n");
+        }
+        else
+        {
+            say("\r\n+QBTSPPREVDATA: \"");
+            say_bytes(bytes, part);
+            say("\"\r\n");
+        }
+
+        bytes = &bytes[part];
+        len  -= part;
+    }
+}
+
+void fake_bt_close(void)
+{
+    wait_us = 0U;
+    bt_unlink();
 }
 
 #if (CELL_MODULE == CELL_MODULE_SIM800)
@@ -1768,7 +2557,7 @@ static void obey(void)
     {
         /* Not a word. */
     }
-    else if (!obey_all() && !obey_module())
+    else if (!obey_all() && !obey_bt() && !obey_module())
     {
         fake.unknown++;
         (void)printf("the module does not know: %s\n", told);
@@ -2214,6 +3003,15 @@ void fake_begin(void)
     fake.late_us = 1000U;
     fake.net_us  = 50000U;
     fake.pin_on  = (CELL_POWER == CELL_POWER_SWITCH);
+
+    fake.bt_linked = FAKE_NEAR;
+    bt_ready_at    = 0U;
+    bt_asking      = FAKE_NEAR;
+    bt_calling     = FAKE_NEAR;
+    bt_serves      = false;
+    bt_mode        = 1U;
+    bt_next_mode   = 1U;
+    bt_next_pin[0] = '\0';
 
     /* It came on a while ago. */
     go_on();

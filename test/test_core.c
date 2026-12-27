@@ -118,11 +118,30 @@ static void calls_for_on(cell_err_t expected)
     ASSERT_ERR(expected, cell_audio_play("a.wav", false));
     ASSERT_ERR(expected, cell_audio_stop());
 #endif
+#if (CELL_USE_BT != 0)
+    cell_bt_device_t device;
+    uint8_t          devices;
+    uint16_t         came;
+
+    ASSERT_ERR(expected, cell_bt_on("My device", NULL));
+    ASSERT_ERR(expected, cell_bt_scan(&device, 1U, &devices));
+    ASSERT_ERR(expected, cell_bt_connect("00:1A:7D:DA:71:11", NULL));
+    ASSERT_ERR(expected, cell_bt_disconnect());
+    ASSERT_ERR(expected, cell_bt_send("a", 1U));
+    ASSERT_ERR(expected, cell_bt_forget());
+
+    /* What came before can still be read, and here is nothing. */
+    ASSERT_ERR((expected == CELL_ERR_OFF) ? CELL_ERR_CLOSED : expected,
+               cell_bt_receive(text, sizeof(text), &came, 0U));
+#endif
 }
 
 static void every_call(cell_err_t expected)
 {
     calls_for_on(expected);
+#if (CELL_USE_BT != 0)
+    ASSERT_ERR(expected, cell_bt_off());
+#endif
     ASSERT_ERR(expected, cell_on(NULL));
     ASSERT_ERR(expected, cell_off());
     ASSERT_ERR(expected, cell_net_close());

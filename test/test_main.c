@@ -56,9 +56,9 @@ void assert_failed(uint8_t *file, uint32_t line)
 void cell_event_cb(cell_event_t event)
 {
     static const char *const names[] = {"?", "ON ", "OFF ", "REGISTERED ", "UNREGISTERED ", "ONLINE ", "OFFLINE ",
-                                        "MQTT_CLOSED ", "PLAYED "};
+                                        "MQTT_CLOSED ", "PLAYED ", "BT_CONNECTED ", "BT_CLOSED "};
 
-    TEST_ASSERT_TRUE((event >= CELL_EVENT_ON) && (event <= CELL_EVENT_PLAYED));
+    TEST_ASSERT_TRUE((event >= CELL_EVENT_ON) && (event <= CELL_EVENT_BT_CLOSED));
     strcat(events, names[event]);
 
     if (in_event != NULL)
@@ -183,6 +183,9 @@ int main(void)
 #endif
 #if (CELL_USE_FILE != 0) || (CELL_USE_AUDIO != 0)
     run_file();
+#endif
+#if (CELL_USE_BT != 0)
+    run_bt();
 #endif
 
     return UNITY_END();

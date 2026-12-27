@@ -47,6 +47,28 @@
 /* The volume to play with, 0 to 100. */
 #define CELL_SIM800_VOLUME      90
 
+/* What its Bluetooth is doing: off, or on with nothing to do. It takes a moment to get there. */
+#define CELL_SIM800_BT_OFF      0
+#define CELL_SIM800_BT_IDLE     5
+#define CELL_SIM800_BT_MS       10000U
+
+/* The number of the serial port among all that Bluetooth can do, and its name. */
+#define CELL_SIM800_BT_SPP      4
+#define CELL_SIM800_BT_NAME     "\"SPP\""
+
+/* The most bytes at a time. */
+#define CELL_SIM800_BT_PIECE    1024U
+
+/* The first thing a phone has to send. Without it the module takes what comes for AT commands, and sends
+   nothing. */
+#define CELL_SIM800_BT_WORD     "SIMCOMSPPFORAPP"
+
+/* What it can ask. */
+#define CELL_SIM800_ASKS_CODE   1U      /* Both ends show the same number. Is it so?      */
+#define CELL_SIM800_ASKS_PIN    2U      /* The PIN of the other device.                   */
+#define CELL_SIM800_ASKS_SPP    3U      /* Somebody wants to connect.                     */
+#define CELL_SIM800_ASKS_OTHER  4U      /* To something else, such as the sound of calls. */
+
 /*
  * ****************************************************************************************************
  * Types
@@ -99,6 +121,15 @@ static void       cell_sim800_on_key(atc_t *handle, const atc_message_t *message
 #if (CELL_USE_FILE != 0)
 static void       cell_sim800_on_file(atc_t *handle, const atc_message_t *message);
 #endif
+#if (CELL_USE_BT != 0)
+static cell_err_t cell_sim800_bt_until(int32_t state);
+static void       cell_sim800_on_known(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_pairing(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_connecting(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_connected(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_disconnected(atc_t *handle, const atc_message_t *message);
+static void       cell_sim800_on_text(atc_t *handle, const atc_message_t *message);
+#endif
 
 /*
  * ****************************************************************************************************
@@ -131,6 +162,17 @@ const atc_event_t cell_module_events[] =
 #endif
 #if (CELL_USE_AUDIO != 0)
     {"+CREC: 0", cell_on_played},
+#endif
+#if (CELL_USE_BT != 0)
+    {"P: ", cell_sim800_on_known},
+    {"+BTSCAN: 0,", cell_on_bt_found},
+    {"+BTSCAN:", cell_on_bt_scanned},
+    {"+BTPAIRING:", cell_sim800_on_pairing},
+    {"+BTPAIR:", cell_on_bt_paired},
+    {"+BTCONNECTING:", cell_sim800_on_connecting},
+    {"+BTCONNECT:", cell_sim800_on_connected},
+    {"+BTDISCONN:", cell_sim800_on_disconnected},
+    {"+BTSPPDATA: <id>,<len>,", cell_sim800_on_text},
 #endif
     {NULL, NULL},
 };
@@ -610,6 +652,206 @@ cell_err_t cell_module_stop(bool recording)
 }
 #endif
 
+#if (CELL_USE_BT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Turn Bluetooth on with cell.priv.bt_name and cell.priv.bt_pin.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a module without it, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_bt_on(void)
+{
+    /* SIM800L and the ordinary firmware of the others do not know the command. */
+    cell_err_t err = cell_send("OK", CELL_ANSWER_MS, "AT+BTSTATUS?");
+    bool       pin = (cell.priv.bt_pin[0] != '\0');
+
+    if (err == CELL_ERR_ERROR)
+    {
+        err = CELL_ERR_UNSUPPORTED;
+    }
+    else if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+BTSTATUS:"), 0U) == CELL_SIM800_BT_OFF))
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER=1");
+        err = (err == CELL_ERR_NONE) ? cell_sim800_bt_until(CELL_SIM800_BT_IDLE) : err;
+    }
+    else
+    {
+        /* On already. */
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTHOST=%s", cell.priv.bt_name);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* 1 is a PIN of ours. With 0 it asks each time, and cell_module_bt_answer() says yes. */
+        err = cell_send("OK", CELL_ANSWER_MS, pin ? "AT+BTPAIRCFG=1,%s" : "AT+BTPAIRCFG=0%s",
+                        cell.priv.bt_pin);
+
+        if (err == CELL_ERR_ERROR)
+        {
+            /* Older firmware always asks. */
+            err = pin ? CELL_ERR_UNSUPPORTED : CELL_ERR_NONE;
+        }
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* How it pairs counts from the next start of Bluetooth on. */
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER=0");
+        err = (err == CELL_ERR_NONE) ? cell_sim800_bt_until(CELL_SIM800_BT_OFF) : err;
+        err = (err == CELL_ERR_NONE) ? cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER=1") : err;
+        err = (err == CELL_ERR_NONE) ? cell_sim800_bt_until(CELL_SIM800_BT_IDLE) : err;
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* What comes is told at once, and others can see it. It is so already, if nobody changed it. */
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTSPPGET=0");
+        (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTVIS=1");
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn it off.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_off(void)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BTPOWER=0");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to look for devices, or stop.
+ *
+ * @param[in] on  true to begin.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_scan(bool on)
+{
+    /* 10 seconds are the least it takes. */
+    return cell_send("OK", CELL_ANSWER_MS, on ? "AT+BTSCAN=1,10" : "AT+BTSCAN=0");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to connect to cell.priv.bt_target.
+ *
+ * @return CELL_ERR_NONE when it is on its way, CELL_ERR_REFUSED when it did not pair, or another
+ *         CELL_ERR_ value.
+ */
+cell_err_t cell_module_bt_connect(void)
+{
+    uint8_t    id;
+    cell_err_t err = cell_bt_meet(&id);
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* It is we who connect, so nobody has to say the word. */
+        cell.priv.bt_first = false;
+        cell.priv.bt_waits = CELL_BT_LINK;
+        err                = cell_send("OK", CELL_ANSWER_MS, "AT+BTCONNECT=%u,%d", id, CELL_SIM800_BT_SPP);
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Close the connection.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_disconnect(void)
+{
+    return cell_send("+BTDISCONN:", CELL_ANSWER_MS, "AT+BTDISCONN=%u", cell.priv.bt_link);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send some bytes.
+ *
+ * @param[in]     data  The bytes.
+ * @param[in,out] len   How many, then how many went.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_send(const void *data, uint16_t *len)
+{
+    *len = (*len < CELL_SIM800_BT_PIECE) ? *len : (uint16_t)CELL_SIM800_BT_PIECE;
+
+    return cell_send_data(data, *len, "SEND OK|SEND FAIL", CELL_SEND_MS, "AT+BTSPPSEND=%u", *len);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Forget every device that has paired.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_forget(void)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+BTUNPAIR=0");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer what the module wants to know.
+ *
+ * @param[in] what  One of CELL_SIM800_ASKS_CODE and those below it.
+ */
+void cell_module_bt_answer(uint8_t what)
+{
+    switch (what)
+    {
+        case CELL_SIM800_ASKS_CODE:
+            /* Nobody is here to compare the numbers. */
+            (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTPAIR=1,1");
+            break;
+
+        case CELL_SIM800_ASKS_PIN:
+            if (cell.priv.bt_key[0] != '\0')
+            {
+                (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTPAIR=2,%s", cell.priv.bt_key);
+            }
+            else
+            {
+                (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTPAIR=1,0");
+            }
+            break;
+
+        case CELL_SIM800_ASKS_SPP:
+            (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTACPT=1");
+            break;
+
+        default:
+            (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTACPT=0");
+            break;
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Find cell.priv.bt_target among the devices that have paired.
+ *
+ * @return Its number, 0 when it is not one of them.
+ */
+uint8_t cell_module_bt_known(void)
+{
+    /* The lines come as events, so it does not matter how many there are. */
+    cell.priv.bt_id = 0U;
+    (void)cell_send("OK", CELL_ANSWER_MS, "AT+BTSTATUS?");
+
+    return cell.priv.bt_id;
+}
+#endif
+
 /*
  * ****************************************************************************************************
  * Private function implementations
@@ -768,6 +1010,171 @@ static void cell_sim800_on_file(atc_t *handle, const atc_message_t *message)
         {
             /* The line is over here, unless two bytes more came in front of the file. */
             file->front = (message->data[i] == (uint8_t)'\n') ? 0U : CELL_SIM800_FRONT;
+        }
+    }
+}
+#endif
+
+#if (CELL_USE_BT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Wait until Bluetooth has done what it was told.
+ *
+ * @param[in] state  CELL_SIM800_BT_OFF or CELL_SIM800_BT_IDLE.
+ * @return CELL_ERR_NONE, CELL_ERR_TIMEOUT, or another CELL_ERR_ value.
+ */
+static cell_err_t cell_sim800_bt_until(int32_t state)
+{
+    uint32_t   start = HAL_GetTick();
+    cell_err_t err;
+
+    do
+    {
+        cell_wait(CELL_ASK_MS);
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+BTSTATUS?");
+
+        if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+BTSTATUS:"), 0U) != state))
+        {
+            err = CELL_ERR_TIMEOUT;
+        }
+    }
+    while ((err == CELL_ERR_TIMEOUT) && !cell_over(start, CELL_SIM800_BT_MS));
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a device that has paired, one line of the answer to AT+BTSTATUS?
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: P: 1,"My phone",00:1a:7d:da:71:10
+ */
+static void cell_sim800_on_known(atc_t *handle, const atc_message_t *message)
+{
+    char address[CELL_BT_ADDRESS_SIZE];
+
+    (void)handle;
+
+    (void)cell_bt_behind(message->line, 1U, address);
+
+    if (strcmp(address, cell.priv.bt_target) == 0)
+    {
+        cell.priv.bt_id = (uint8_t)cell_int(message->line, 0U);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: another device wants to pair, or answers that we want to.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BTPAIRING: "My phone",00:1a:7d:da:71:10,263153
+ */
+static void cell_sim800_on_pairing(atc_t *handle, const atc_message_t *message)
+{
+    char       address[CELL_BT_ADDRESS_SIZE];
+    const char *behind = cell_bt_behind(message->line, 0U, address);
+
+    (void)handle;
+
+    /* Without a number behind the address it is for us to give one. */
+    behind             = (*behind == ',') ? &behind[1] : behind;
+    cell.priv.bt_asks  = (strchr(behind, ',') != NULL) ? CELL_SIM800_ASKS_CODE : CELL_SIM800_ASKS_PIN;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a device wants to connect.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BTCONNECTING: "00:1a:7d:da:71:10","SPP"
+ */
+static void cell_sim800_on_connecting(atc_t *handle, const atc_message_t *message)
+{
+    /* One at a time. */
+    bool spp = !cell.data.bt && (strstr(message->line, CELL_SIM800_BT_NAME) != NULL);
+
+    (void)handle;
+
+    /* A phone takes it for a headset as well, and asks for that too. */
+    cell.priv.bt_asks  = spp ? CELL_SIM800_ASKS_SPP : CELL_SIM800_ASKS_OTHER;
+    cell.priv.bt_first = cell.priv.bt_first || spp;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a connection is there, or could not be made.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BTCONNECT: 1,"My phone",00:1a:7d:da:71:10,"SPP", or a 0 alone
+ */
+static void cell_sim800_on_connected(atc_t *handle, const atc_message_t *message)
+{
+    uint8_t id = (uint8_t)cell_int(message->line, 0U);
+    char    address[CELL_BT_ADDRESS_SIZE];
+
+    (void)handle;
+
+    (void)cell_bt_behind(message->line, 1U, address);
+
+    if (id == 0U)
+    {
+        cell_bt_unlinked();
+    }
+    else if (strstr(message->line, CELL_SIM800_BT_NAME) != NULL)
+    {
+        /* One that came to us has a word to say first. */
+        cell.priv.bt_link = id;
+        cell_bt_linked(address, !cell.priv.bt_first);
+    }
+    else
+    {
+        /* Not a serial port. */
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a connection is over.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +BTDISCONN: "My phone",00:1a:7d:da:71:10,"SPP"
+ */
+static void cell_sim800_on_disconnected(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    if (strstr(message->line, CELL_SIM800_BT_NAME) != NULL)
+    {
+        cell_bt_unlinked();
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: bytes have come.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The bytes, after +BTSPPDATA: 1,15,
+ */
+static void cell_sim800_on_text(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_bt_put(message->data, message->len);
+
+    if (cell.priv.bt_first && (message->left == 0U))
+    {
+        /* Whatever it was, it is all this connection will ever say about it. The word is not for the user,
+           and lies at the front, where cell_bt_linked() began. */
+        cell.priv.bt_first = false;
+        cell.data.bt       = true;
+
+        if ((cell.priv.bt_len == strlen(CELL_SIM800_BT_WORD)) &&
+            (memcmp(cell.priv.bt_data, CELL_SIM800_BT_WORD, cell.priv.bt_len) == 0))
+        {
+            cell.priv.bt_len = 0U;
         }
     }
 }

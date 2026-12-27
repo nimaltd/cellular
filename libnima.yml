@@ -7,7 +7,7 @@
 name: cell
 version: 6.0.0
 version_header: src/cell_version.h
-description: SMS, calls, TCP, UDP, HTTP, FTP and MQTT over 2G and 4G modules of SIMCom and Quectel, on the STM32 HAL
+description: SMS, calls, TCP, UDP, HTTP, FTP, MQTT and Bluetooth over 2G and 4G modules of SIMCom and Quectel, on the STM32 HAL
 repository: https://github.com/nimaltd/cellular
 license: Apache-2.0
 
@@ -69,6 +69,7 @@ sources:
   - src/cell_mqtt.c
   - src/cell_file.c
   - src/cell_audio.c
+  - src/cell_bt.c
   - src/cell_sim800.c
   - src/cell_sim7600.c
   - src/cell_quectel.c

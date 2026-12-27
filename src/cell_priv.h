@@ -54,6 +54,18 @@
 /* Looks at a module that did not answer, until it counts as gone. */
 #define CELL_MISSED_MAX         3U
 
+/* What a call waits for, and an event of Bluetooth brings. */
+#define CELL_BT_SCAN            1U      /* The end of a search.                         */
+#define CELL_BT_PAIR            2U      /* Two devices know each other, or will not.    */
+#define CELL_BT_LINK            3U      /* A connection, or none.                       */
+#define CELL_BT_LIST            4U      /* The last of the devices the module knows.    */
+
+/* The longest search, in milliseconds. Most end by themselves after 10 to 13 seconds. */
+#define CELL_BT_SCAN_MS         25000U
+
+/* What an address is made of. */
+#define CELL_BT_DIGITS          "0123456789ABCDEFabcdef"
+
 /* The most bytes one command of any module sends or gets. */
 #define CELL_TCP_PIECE          1460U
 
@@ -465,6 +477,100 @@ cell_err_t cell_stream_line(cell_stream_t *stream, char *line, size_t size);
 void cell_mqtt_watch(void);
 #endif
 
+#if (CELL_USE_BT != 0)
+/*
+ * ****************************************************************************************************
+ * Private functions, of cell_bt.c
+ * ****************************************************************************************************
+*/
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn it on again after a restart, and answer what the module asks.
+ */
+void cell_bt_watch(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Take note that the module does not have it on.
+ */
+void cell_bt_drop(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Wait until cell.priv.bt_waits is 0.
+ */
+cell_err_t cell_bt_until(uint32_t ms);
+
+/*****************************************************************************************************/
+/**
+ * @brief Say that something has come, for the call that may wait for it.
+ */
+void cell_bt_done(uint8_t what);
+
+/*****************************************************************************************************/
+/**
+ * @brief Take note of a connection. One that is not ready cannot be used before its first bytes.
+ */
+void cell_bt_linked(const char *address, bool ready);
+
+/*****************************************************************************************************/
+/**
+ * @brief Take note that there is none any more, or that there will be none.
+ */
+void cell_bt_unlinked(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Keep bytes that came until the user reads them.
+ */
+void cell_bt_put(const void *data, size_t len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Take note of a device that was found.
+ */
+void cell_bt_found(const char *address, uint8_t id, const char *name, size_t len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Read an address, with colons or without, into one such as "00:1A:7D:DA:71:11".
+ */
+bool cell_bt_address(char *out, const char *text);
+#endif
+
+#if (CELL_USE_BT != 0) && (CELL_MODULE != CELL_MODULE_QUECTEL)
+/*****************************************************************************************************/
+/**
+ * @brief Get the number of cell.priv.bt_target, and pair with it first if it has none.
+ */
+cell_err_t cell_bt_meet(uint8_t *id);
+
+/*****************************************************************************************************/
+/**
+ * @brief Find the address in a line, which stands behind a name that may have anything in it.
+ */
+const char *cell_bt_behind(const char *line, uint32_t index, char *address);
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a device was found.
+ */
+void cell_on_bt_found(atc_t *handle, const atc_message_t *message);
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: the search is over.
+ */
+void cell_on_bt_scanned(atc_t *handle, const atc_message_t *message);
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: two devices have paired, or will not.
+ */
+void cell_on_bt_paired(atc_t *handle, const atc_message_t *message);
+#endif
+
 /*
  * ****************************************************************************************************
  * Private functions, of the file of each module
@@ -597,6 +703,64 @@ cell_err_t cell_module_stop(bool recording);
  * @brief Event: the file has been played.
  */
 void cell_on_played(atc_t *handle, const atc_message_t *message);
+#endif
+
+#if (CELL_USE_BT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Turn Bluetooth on with cell.priv.bt_name and cell.priv.bt_pin. Whoever was connected is gone.
+ */
+cell_err_t cell_module_bt_on(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn it off.
+ */
+cell_err_t cell_module_bt_off(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to look for devices, or stop. The end is an event.
+ */
+cell_err_t cell_module_bt_scan(bool on);
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to connect to cell.priv.bt_target. How it went is an event.
+ */
+cell_err_t cell_module_bt_connect(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Close the connection.
+ */
+cell_err_t cell_module_bt_disconnect(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send some bytes, and say how many went.
+ */
+cell_err_t cell_module_bt_send(const void *data, uint16_t *len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Forget every device that has paired.
+ */
+cell_err_t cell_module_bt_forget(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer what the module wants to know, which is in what.
+ */
+void cell_module_bt_answer(uint8_t what);
+#endif
+
+#if (CELL_USE_BT != 0) && (CELL_MODULE != CELL_MODULE_QUECTEL)
+/*****************************************************************************************************/
+/**
+ * @brief Find cell.priv.bt_target among the devices that have paired.
+ */
+uint8_t cell_module_bt_known(void);
 #endif
 
 #endif /* CELL_PRIV_H */

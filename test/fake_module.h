@@ -47,6 +47,8 @@
 #define FAKE_SENT               8U
 #define FAKE_PACKETS            8U
 #define FAKE_ADDRESS            "203.0.113.7"   /* Where every name leads to.         */
+#define FAKE_NEAR               4U      /* Bluetooth devices around it.              */
+#define FAKE_WORD               "SIMCOMSPPFORAPP"   /* What SIM800 has to hear first. */
 
 /* Which module it is, for tests of what only some of them do. */
 #define IS_SIM800               (CELL_MODULE == CELL_MODULE_SIM800)
@@ -100,6 +102,18 @@ typedef struct
 
 } fake_file_t;
 
+/* A Bluetooth device that is near the module. What stands behind pin is for a test to change. */
+typedef struct
+{
+    const char *name;
+    const char *address;    /* "00:1A:7D:DA:71:11".                       */
+    const char *pin;        /* What one has to know, or NULL.             */
+    bool       away;        /* It has gone.                               */
+    bool       shy;         /* It does not pair.                          */
+    bool       closed;      /* It has no serial port for others.          */
+
+} fake_near_t;
+
 /* All of it. What stands under "set" is for a test to change. */
 typedef struct
 {
@@ -126,7 +140,23 @@ typedef struct
     bool        front;            /* SIM800 sends a line end in front of a file.               */
     bool        ok_late;          /* SIM7600 says OK in front of a file, and again behind it.  */
 
+    bool        bt_none;          /* It has no Bluetooth.                                      */
+    bool        bt_endless;       /* Its search never says that it is over.                    */
+    bool        bt_ok_late;       /* SIM7600 says OK behind all the devices it has found.      */
+    bool        bt_plain;         /* A SIM800 that wants no word first.                        */
+    fake_near_t near[FAKE_NEAR];
+    uint32_t    near_count;
+
     /* What it was set to. */
+    bool        bt_on;
+    bool        bt_visible;
+    char        bt_name[64];
+    char        bt_pin[8];        /* Empty when it says yes to everybody.                      */
+    uint32_t    bt_paired[FAKE_NEAR];
+    uint32_t    bt_paired_count;
+    uint32_t    bt_linked;        /* Who is connected, FAKE_NEAR for nobody.                   */
+    uint8_t     bt_got[4000];     /* What came to that one.                                    */
+    uint32_t    bt_got_len;
     bool        echo;
     uint32_t    creg_mode;
     uint32_t    cereg_mode;
@@ -246,6 +276,16 @@ fake_file_t* fake_file(const char *name, bool make);
 
 /* Put a message on the SIM card, and say so. */
 void fake_sms(uint32_t place, const char *pdu);
+
+/* A Bluetooth device comes near. Its number. */
+uint32_t fake_near(const char *name, const char *address, const char *pin);
+
+/* It pairs with the module if it has not, its owner typing a PIN if asked for one, and connects. */
+void fake_bt_connect(uint32_t near, const char *pin);
+
+/* The one that is connected sends something, or goes. */
+void fake_bt_send(const void *data, size_t len);
+void fake_bt_close(void);
 
 /* No mutex is held, nothing was lost, and every command was a real one. For the end of a test. */
 void fake_end(void);

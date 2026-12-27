@@ -55,8 +55,8 @@ function(cell_suite name)
 endfunction()
 
 # The first line is the guard of cell_config.h, so that file is skipped and the settings
-# are those of the build. CELL_USE_UDP is left out where nothing is on, as it is in a
-# cell_config.h from before there was one.
+# are those of the build. CELL_USE_UDP and CELL_USE_BT are left out where nothing is on, as
+# they are in a cell_config.h from before there were any.
 function(cell_suite_with name module power auto rtos use mqtt_size)
     cell_suite(${name}
         CELL_CONFIG_H
@@ -75,6 +75,7 @@ function(cell_suite_with name module power auto rtos use mqtt_size)
         CELL_USE_MQTT=${use}
         CELL_USE_FILE=${use}
         CELL_USE_AUDIO=${use}
+        $<${use}:CELL_USE_BT=1>
         CELL_SMS_SIZE=512U
         CELL_MQTT_SIZE=${mqtt_size}
         OSAL_RTOS=OSAL_RTOS_${rtos})

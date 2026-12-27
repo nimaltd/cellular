@@ -109,5 +109,6 @@ void run_http(void);
 void run_ftp(void);
 void run_mqtt(void);
 void run_file(void);
+void run_bt(void);
 
 #endif /* TESTS_H */

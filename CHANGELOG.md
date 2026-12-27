@@ -38,6 +38,8 @@ version 5".
 - FTP that sends as well as gets.
 - MQTT with a will, a kept session and qos 1, and messages longer than the memory.
 - Files in the module, a recorder and a player, for the microphone and for a call.
+- Bluetooth, for the modules that have it: a phone or a PC connects to your device, or your
+  device to another, and they talk as over a serial port.
 - `cell_command()` for whatever else your module can do.
 - Unit tests, with CI on every commit.
 - `libnima.yml`, so [libNIMA](https://github.com/nimaltd/libNIMA) can install it.

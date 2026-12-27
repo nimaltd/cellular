@@ -4,7 +4,7 @@
 [![Stars](https://img.shields.io/github/stars/nimaltd/cellular?style=social)](https://github.com/nimaltd/cellular)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE.md)
 
-2G and 4G modules for STM32: SMS, calls, TCP, TLS, UDP, HTTP, FTP and MQTT, written in C for the STM32 HAL.
+2G and 4G modules for STM32: SMS, calls, TCP, TLS, UDP, HTTP, FTP, MQTT and Bluetooth, written in C for the STM32 HAL.
 
 You name your module in one line of a configuration file, and the same calls work on a SIM800, a SIM7600, an A7670 or a Quectel EC25. The library turns the module on, looks after it, and brings it back when it hangs, internet included. It runs on any STM32 family, bare metal or with an RTOS. It was gsm_v5 until version 6.
 
@@ -21,6 +21,7 @@ You name your module in one line of a configuration file, and the same calls wor
 - [TCP](#tcp-and-tls) and [UDP](#udp), up to six connections at a time, and TLS on every module
 - [Being a server](#being-a-server): clients connect to your device over TCP, and anybody can send it packets over UDP
 - [Files](#files-and-sound) in the module's memory, a recorder and a player, for the microphone and for a call
+- [Bluetooth](#bluetooth), for the modules that have it: a phone or a PC talks to your device as over a serial port
 - The time from the network or from a time server, codes such as `*100#`, and `cell_command()` for whatever else your module can do
 - What you do not need is switched off, and takes no flash and no RAM
 - Every call returns an error that says what went wrong, and the server's own reason beside it
@@ -28,7 +29,7 @@ You name your module in one line of a configuration file, and the same calls wor
 - Nothing is read or parsed in an interrupt, and your callbacks are never called from one
 - Unit tested on every commit, against a module on the PC that answers as the makers' manuals say
 
-It has one module, so there is no handle: the calls are for the one you have, and `cell` is what it knows. There is no GNSS, no Bluetooth and no PPP in it. It has not run on every module of the lists below: tell me how yours does.
+It has one module, so there is no handle: the calls are for the one you have, and `cell` is what it knows. There is no GNSS, no Bluetooth Low Energy and no PPP in it. It has not run on every module of the lists below: tell me how yours does.
 
 ---
 
@@ -38,7 +39,7 @@ It has one module, so there is no handle: the calls are for the one you have, an
 src/    cell.h, cell.c         the module, its SIM card, the network and the internet
         cell_config.h          your settings
         cell_sms.c, cell_call.c, cell_tcp.c, cell_http.c, cell_ftp.c,
-        cell_mqtt.c, cell_file.c, cell_audio.c
+        cell_mqtt.c, cell_file.c, cell_audio.c, cell_bt.c
         cell_sim800.c, cell_sim7600.c, cell_quectel.c
                                what differs between the modules
         cell_priv.h            what the files share, not for you
@@ -216,8 +217,9 @@ void cell_event_cb(cell_event_t event)
 | `CELL_EVENT_ONLINE`, `CELL_EVENT_OFFLINE` | It is on the internet, or not any more |
 | `CELL_EVENT_MQTT_CLOSED` | The MQTT server is gone |
 | `CELL_EVENT_PLAYED` | The file of `cell_audio_play()` has ended |
+| `CELL_EVENT_BT_CONNECTED`, `CELL_EVENT_BT_CLOSED` | A Bluetooth device is connected, or not any more |
 
-With `CELL_AUTO_ON 1`, which it is as shipped, `cell_process()` brings all of this back by itself: a module that went off is turned on, one that hangs is restarted, and one that was on the internet goes there again. You turn it on once.
+With `CELL_AUTO_ON 1`, which it is as shipped, `cell_process()` brings all of this back by itself: a module that went off is turned on, one that hangs is restarted, and one that was on the internet goes there again. So it is with Bluetooth. You turn it on once.
 
 What it knows is in `cell`, for you to read at any time:
 
@@ -228,6 +230,7 @@ What it knows is in `cell`, for you to read at any time:
 | `cell.data.network`, `address` | The network's name, and its IP address |
 | `cell.data.call`, `number` | How the call goes, and with whom |
 | `cell.data.mqtt` | The MQTT server is connected |
+| `cell.data.bt`, `bt_address` | A Bluetooth device is connected, and which one |
 | `cell.data.error` | The number of the last refusal: the module's, or an HTTP, FTP or MQTT server's |
 | `cell.info.model`, `version`, `imei`, `imsi` | What the module and the SIM card are |
 
@@ -240,6 +243,8 @@ Every call waits until it is done. A question to the module takes milliseconds, 
 | `cell_on()` | Some seconds | 15 s for a SIM800 that does not come on, 30 s for the others, and 20 s more for a SIM card |
 | `cell_net_open()`, `cell_tcp_open()`, `cell_udp_open()` and what opens a connection | 1 to 5 s | About 3 minutes a step, which is what the manuals ask for |
 | `cell_sms_send()` | 2 to 5 s for each part | 1 minute for each part |
+| `cell_bt_scan()` | 13 s | 1 minute |
+| `cell_bt_connect()` | 1 to 3 s, and 20 s for a device that it has not paired with yet | 2 minutes |
 | `cell_process()` | Nothing | As long as `cell_on()` and `cell_net_open()`, when it has to bring the module back |
 
 Bare metal, `cell_idle_cb()` is called while a call waits. Do there what cannot wait, such as a watchdog or a display:
@@ -264,13 +269,14 @@ All of them are in `cell_config.h`, and the compiler stops at one that does not 
 | `CELL_MODULE` | [Which module](#which-module) you have |
 | `CELL_POWER`, with `CELL_POWER_PORT`, `_PIN` and `_LEVEL` | [How it gets its power](#powering-the-module) |
 | `CELL_AUTO_ON` | `1` to bring the module back by itself, `0` to be told only |
-| `CELL_USE_SMS`, `CELL_USE_CALL`, `CELL_USE_TCP`, `CELL_USE_UDP`, `CELL_USE_HTTP`, `CELL_USE_FTP`, `CELL_USE_MQTT`, `CELL_USE_FILE`, `CELL_USE_AUDIO` | `1` for what you need, `0` for what you do not. UDP, HTTP, FTP and MQTT need `CELL_USE_TCP` |
+| `CELL_USE_SMS`, `CELL_USE_CALL`, `CELL_USE_TCP`, `CELL_USE_UDP`, `CELL_USE_HTTP`, `CELL_USE_FTP`, `CELL_USE_MQTT`, `CELL_USE_FILE`, `CELL_USE_AUDIO`, `CELL_USE_BT` | `1` for what you need, `0` for what you do not. UDP, HTTP, FTP and MQTT need `CELL_USE_TCP`. `CELL_USE_BT` is `0` as shipped, since [few modules have Bluetooth](#bluetooth) |
 | `CELL_SMS_SIZE` | Room for the text of a message that comes in |
 | `CELL_MQTT_SIZE` | Room for an MQTT message that comes in. A longer one comes in pieces |
+| `CELL_BT_SIZE` | Room for what comes over Bluetooth until you read it |
 
 ### What it takes
 
-With everything on, a SIM800 takes 21.0 KB of flash and 3.0 KB of RAM on a Cortex-M4 with `-Os`, and the others about the same. atc's 3.6 KB, your array and the C library's `snprintf()` come on top. What each part has in it:
+As shipped, with everything on but Bluetooth, a SIM800 takes 21.0 KB of flash and 3.0 KB of RAM on a Cortex-M4 with `-Os`, and the others about the same. atc's 3.6 KB, your array and the C library's `snprintf()` come on top. What each part has in it:
 
 | Part | Flash | RAM |
 |---|---|---|
@@ -284,6 +290,7 @@ With everything on, a SIM800 takes 21.0 KB of flash and 3.0 KB of RAM on a Corte
 | MQTT | 2.4 KB | 580 bytes, most of it `CELL_MQTT_SIZE` |
 | Files | 1.0 KB | 16 bytes |
 | Sound | 0.6 KB | 4 bytes |
+| Bluetooth | 3.7 KB, and 2.8 KB with a Quectel | 360 bytes, most of it `CELL_BT_SIZE` |
 
 ### Which module
 
@@ -303,6 +310,7 @@ All of it is made after the makers' manuals. Where they differ, so does what you
 | Who sent a packet to [a port of yours](#being-a-server) | Yes | Not said | Not said | Yes |
 | Records | `.wav`, `.amr` | `.wav` | `.wav`, and the manual knows one name only: `recording.wav` | `.wav`, `.amr` |
 | Keys from the other end of a call | Yes, not while it records | Yes, though its manual does not tell of it | The same | Yes |
+| Bluetooth | [Has a table of its own](#bluetooth) | | | |
 
 A SIM800 with an older firmware has no TLS, and `cell_tcp_open()` returns `CELL_ERR_UNSUPPORTED` for one. Many networks have turned 2G off, or will. Look at yours before you build with a SIM800.
 
@@ -676,6 +684,74 @@ cell_audio_play("recording.wav", false);
 
 `CELL_EVENT_PLAYED` tells when a file has ended. [Which module](#which-module) has the kinds of files each of them records. `cell_file_write()` brings a file of your own there, for a device that calls you and speaks. The SIM800 plays only a WAV of low quality into a call. An A7670 records about 40 s from the microphone and 80 s of a call.
 
+### Bluetooth
+
+It is the serial port of classic Bluetooth, called SPP, the one an HC-05 has. An Android phone with any serial terminal app, a PC, or another device talks to yours as over a cable. Set `CELL_USE_BT` to `1`, and give your device a name:
+
+```c
+cell_on(NULL);
+cell_bt_on("Greenhouse", NULL);
+```
+
+From then on others can find it, pair and connect. This one gives back whatever they send, in your loop:
+
+```c
+void talk_to_phone(void)
+{
+    char     text[64];
+    uint16_t len;
+
+    /* 0 does not wait. With a time it waits so long for something. */
+    if (cell_bt_receive(text, sizeof(text), &len, 0) == CELL_ERR_NONE)
+    {
+        cell_bt_send(text, len);
+    }
+}
+```
+
+`CELL_EVENT_BT_CONNECTED` and `CELL_EVENT_BT_CLOSED` tell when somebody comes and goes. The other way round, your device connects to one that is near:
+
+```c
+void find_printer(void)
+{
+    cell_bt_device_t devices[8];
+    uint8_t          count;
+
+    if (cell_bt_scan(devices, 8, &count) == CELL_ERR_NONE)
+    {
+        for (uint8_t i = 0; i < count; i++)
+        {
+            if (strcmp(devices[i].name, "Printer") == 0)
+            {
+                /* "1234" is its PIN, or NULL for one without. */
+                cell_bt_connect(devices[i].address, "1234");
+            }
+        }
+    }
+}
+```
+
+They pair by themselves the first time. The address never changes, so keep it and leave out the search the next time.
+
+The makers have different commands for all of this, and few of their modules have Bluetooth at all. It is a question of the version you buy, and `cell_bt_on()` returns `CELL_ERR_UNSUPPORTED` for one without:
+
+| | SIM800 | SIM7600 | A7670 | Quectel |
+|---|---|---|---|---|
+| Which ones have it | SIM800, SIM800H, SIM800C and SIM808 with a Bluetooth firmware and an antenna for it | Those sold with Bluetooth | Those sold with Bluetooth | EC200U, EC600U and EG915U sold with Bluetooth. EC20, EC21, EC25, EG91 and EG95 have none |
+| A PIN of your own, in `cell_bt_on()` | 4 digits, with a newer firmware | No | No | No |
+| `cell_bt_connect()` to a device with a PIN, as an HC-05 is | Yes | Yes | No | No |
+| What it can send | Any byte | Plain text for sure. Its manual knows only characters | Any byte | Text without quotes and line ends |
+| `cell_bt_forget()` | Yes | Yes | Yes | No |
+
+- **A phone that connects to a SIM800 has to send `SIMCOMSPPFORAPP` first**, these 15 characters alone and without a line end. Until then the module takes what the phone sends for AT commands, and the library cannot send. `CELL_EVENT_BT_CONNECTED` comes after that word, and you do not get to see it. A device that yours connects to needs none
+- **Without a PIN everybody near can pair and connect.** Find out who it is before you do what they say. On a SIM800, where they could send commands too, set a PIN
+- **iPhones cannot use it.** They talk only Bluetooth Low Energy to such devices, which is another thing, and not in here
+- One device at a time. `cell_bt_connect()` returns `CELL_ERR_BUSY` while one is connected
+- What comes waits in `CELL_BT_SIZE` bytes until you read it. When more came than fits, you get what was there, then `CELL_ERR_LOST` once
+- A Quectel does not say how long a text is. When a phone sends a line end in the middle of one, what stands behind it is lost, so let the app send line by line
+- `CELL_ERR_TIMEOUT` from `cell_bt_connect()` is a device that is not there, and `CELL_ERR_REFUSED` one that does not want to or has another PIN
+- Calls and music over Bluetooth are not in here. `cell_command()` reaches what your module can do beyond this
+
 ### The time
 
 ```c
@@ -752,7 +828,7 @@ Start the RTOS first, and call every function from a thread, `cell_init()` inclu
 
 | Function | What it does |
 |---|---|
-| `cell_err_t cell_init(UART_HandleTypeDef *huart, uint8_t *memory, uint16_t size)` | Take the UART. 800 bytes at least with SMS and 256 without, and 1024 is a good size |
+| `cell_err_t cell_init(UART_HandleTypeDef *huart, uint8_t *memory, uint16_t size)` | Take the UART. 800 bytes at least with SMS or Bluetooth and 256 without, and 1024 is a good size |
 | `void cell_irq(uint16_t size)` | From `HAL_UARTEx_RxEventCallback()` |
 | `void cell_process(void)` | Look after the module, and call your callbacks |
 | `cell_err_t cell_on(const char *pin)`, `cell_err_t cell_off(void)` | Turn the module on or off |
@@ -793,6 +869,12 @@ Start the RTOS first, and call every function from a thread, `cell_init()` inclu
 | `cell_err_t cell_file_read(const char *name, uint32_t offset, void *data, uint16_t size, uint16_t *len)` | Read some of one |
 | `cell_err_t cell_file_size(const char *name, uint32_t *size)`, `cell_err_t cell_file_delete(const char *name)` | Its size, and away with it |
 | `cell_err_t cell_audio_record(const char *name, bool call)`, `cell_err_t cell_audio_play(const char *name, bool call)`, `cell_err_t cell_audio_stop(void)` | Record, play, and stop either |
+| `cell_err_t cell_bt_on(const char *name, const char *pin)`, `cell_err_t cell_bt_off(void)` | [Bluetooth](#bluetooth) on, under a name of 1 to 18 bytes, or off |
+| `cell_err_t cell_bt_scan(cell_bt_device_t *devices, uint8_t size, uint8_t *count)` | Look for devices that are near |
+| `cell_err_t cell_bt_connect(const char *address, const char *pin)`, `cell_err_t cell_bt_disconnect(void)` | Connect to one, and pair with it if need be |
+| `cell_err_t cell_bt_send(const void *data, size_t len)` | Send bytes to the one that is connected |
+| `cell_err_t cell_bt_receive(void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms)` | Get what came |
+| `cell_err_t cell_bt_forget(void)` | Forget every device that has paired |
 
 These are yours to write:
 
@@ -917,6 +999,8 @@ Begin with [`atc_trace_cb()`](#see-what-goes-on): it shows whether the module sa
 **Nobody gets through to `cell_tcp_listen()`.** The SIM card has no public address, [as most have none](#being-a-server). When it has one, the operator may still close some ports.
 
 **`CELL_ERR_LOST` now and then.** The loop stays away for longer than the memory lasts, 44 ms with 1024 bytes at 115200 baud. A larger array, or `cell_process()` more often.
+
+**A phone is paired and connected, and nothing comes.** With a SIM800 the phone has to send [`SIMCOMSPPFORAPP`](#bluetooth) first, and its app must not add a line end to that.
 
 **The watchdog bites during a call.** Refresh it in `cell_idle_cb()`.
 

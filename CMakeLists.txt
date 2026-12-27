@@ -25,6 +25,7 @@ target_sources(cell_lib INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cell_mqtt.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cell_file.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cell_audio.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/cell_bt.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cell_sim800.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cell_sim7600.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/cell_quectel.c)

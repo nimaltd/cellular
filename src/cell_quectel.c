@@ -43,6 +43,12 @@
 #define CELL_QUECTEL_AMR        3
 #define CELL_QUECTEL_WAV        13
 
+/* Bluetooth: the serial port among all it can do, the time it takes to go on or off, and the most bytes
+   that fit into a command. */
+#define CELL_QUECTEL_BT_SPP     4
+#define CELL_QUECTEL_BT_MS      15000U
+#define CELL_QUECTEL_BT_PIECE   200U
+
 /*
  * ****************************************************************************************************
  * Private function prototypes
@@ -61,6 +67,13 @@ static void       cell_quectel_on_packet(atc_t *handle, const atc_message_t *mes
 #endif
 #if (CELL_USE_CALL != 0)
 static void       cell_quectel_on_key(atc_t *handle, const atc_message_t *message);
+#endif
+#if (CELL_USE_BT != 0)
+static void       cell_quectel_on_found(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_scanned(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_linked(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_unlinked(atc_t *handle, const atc_message_t *message);
+static void       cell_quectel_on_text(atc_t *handle, const atc_message_t *message);
 #endif
 
 /*
@@ -101,6 +114,13 @@ const atc_event_t cell_module_events[] =
 #endif
 #if (CELL_USE_AUDIO != 0)
     {"+QPSND: 0", cell_on_played},
+#endif
+#if (CELL_USE_BT != 0)
+    {"+QBTINQUIRY: \"<address>\",", cell_quectel_on_found},
+    {"+QBTINQSTATE:", cell_quectel_on_scanned},
+    {"+QBTSPPSCON:", cell_quectel_on_linked},
+    {"+QBTSPPSDCON:", cell_quectel_on_unlinked},
+    {"+QBTSPPREVDATA:", cell_quectel_on_text},
 #endif
     {NULL, NULL},
 };
@@ -511,6 +531,158 @@ cell_err_t cell_module_stop(bool recording)
 }
 #endif
 
+#if (CELL_USE_BT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Turn Bluetooth on with cell.priv.bt_name.
+ *
+ * @return CELL_ERR_NONE, CELL_ERR_UNSUPPORTED for a module without it, and for a PIN, or another CELL_ERR_
+ *         value.
+ */
+cell_err_t cell_module_bt_on(void)
+{
+    cell_err_t err = CELL_ERR_UNSUPPORTED;
+
+    /* It has no PIN of its own. To go on without one would let in who should not. */
+    if (cell.priv.bt_pin[0] == '\0')
+    {
+        /* Only EC200U, EC600U and EG915U know the command, and only those ordered with Bluetooth. */
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTPWR?");
+        err = (err == CELL_ERR_ERROR) ? CELL_ERR_UNSUPPORTED : err;
+    }
+
+    if ((err == CELL_ERR_NONE) && (cell_int(cell_find("+QBTPWR:"), 0U) != 0))
+    {
+        err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTPWR=0");
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTPWR=%d", CELL_QUECTEL_BT_SPP);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTNAME=0,\"%s\"", cell.priv.bt_name);
+    }
+
+    if (err == CELL_ERR_NONE)
+    {
+        /* Others can find it, and connect. */
+        err = cell_send("OK", CELL_ANSWER_MS, "AT+QBTSCANMODE=3");
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn it off.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_off(void)
+{
+    return cell_send("OK", CELL_QUECTEL_BT_MS, "AT+QBTPWR=0");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to look for devices, or stop.
+ *
+ * @param[in] on  true to begin.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_scan(bool on)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+QBTINQUIRY=%d", on ? 1 : 0);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Begin to connect to cell.priv.bt_target. It pairs by itself.
+ *
+ * @return CELL_ERR_NONE when it is on its way, CELL_ERR_UNSUPPORTED for a PIN, or another CELL_ERR_ value.
+ */
+cell_err_t cell_module_bt_connect(void)
+{
+    const char *from = cell.priv.bt_target;
+    cell_err_t err   = CELL_ERR_UNSUPPORTED;
+
+    if (cell.priv.bt_key[0] == '\0')
+    {
+        /* Without the colons here. */
+        cell.priv.bt_waits = CELL_BT_LINK;
+        err                = cell_send("OK", CELL_ANSWER_MS,
+                                       "AT+QBTSPPCONN=\"%02x%02x%02x%02x%02x%02x\"", cell_hex(&from[0]),
+                                       cell_hex(&from[3]), cell_hex(&from[6]), cell_hex(&from[9]),
+                                       cell_hex(&from[12]), cell_hex(&from[15]));
+    }
+
+    return err;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Close the connection.
+ *
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_module_bt_disconnect(void)
+{
+    return cell_send("OK", CELL_ANSWER_MS, "AT+QBTSPPDISCONN");
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send some text.
+ *
+ * @param[in]     data  The text.
+ * @param[in,out] len   Its length, then how much of it went.
+ * @return CELL_ERR_NONE, CELL_ERR_INVALID for what cannot stand between quotes, or another CELL_ERR_
+ *         value.
+ */
+cell_err_t cell_module_bt_send(const void *data, uint16_t *len)
+{
+    const uint8_t *bytes = data;
+    bool          good   = true;
+    uint16_t      i;
+
+    /* All of it before the first piece goes, so there is no half. */
+    for (i = 0U; i < *len; i++)
+    {
+        good = good && (bytes[i] >= (uint8_t)' ') && (bytes[i] != (uint8_t)'"');
+    }
+
+    *len = (*len < CELL_QUECTEL_BT_PIECE) ? *len : (uint16_t)CELL_QUECTEL_BT_PIECE;
+
+    return good ? cell_send("OK", CELL_SEND_MS, "AT+QBTSPPSENDDATA=\"%.*s\"", (int)*len, (const char *)data)
+                : CELL_ERR_INVALID;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Forget every device that has paired.
+ *
+ * @return CELL_ERR_UNSUPPORTED, as it has no command for that.
+ */
+cell_err_t cell_module_bt_forget(void)
+{
+    return CELL_ERR_UNSUPPORTED;
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Answer what the module wants to know. It never asks.
+ *
+ * @param[in] what  Nothing.
+ */
+void cell_module_bt_answer(uint8_t what)
+{
+    (void)what;
+}
+#endif
+
 /*
  * ****************************************************************************************************
  * Private function implementations
@@ -620,6 +792,104 @@ static void cell_quectel_on_key(atc_t *handle, const atc_message_t *message)
     (void)handle;
 
     cell_call_key((char)cell_int(message->line, 0U));
+}
+#endif
+
+#if (CELL_USE_BT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Event: a device was found.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTINQUIRY: "001a7dda7110",50,My phone
+ */
+static void cell_quectel_on_found(atc_t *handle, const atc_message_t *message)
+{
+    const char *name = cell_value(message->line, 2U);
+    char       address[CELL_BT_ADDRESS_SIZE];
+
+    (void)handle;
+
+    if (cell_bt_address(address, cell_value(message->line, 0U)))
+    {
+        cell_bt_found(address, 0U, name, strlen(name));
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a search has begun, or is over.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, with a 0 for the end: +QBTINQSTATE: 0
+ */
+static void cell_quectel_on_scanned(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    if (cell_int(message->line, 0U) == 0)
+    {
+        cell_bt_done(CELL_BT_SCAN);
+    }
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a connection is there.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTSPPSCON: "001a7dda7110"
+ */
+static void cell_quectel_on_linked(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+
+    cell_bt_linked(cell_value(message->line, 0U), true);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: a connection is over.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line: +QBTSPPSDCON: "001a7dda7110"
+ */
+static void cell_quectel_on_unlinked(atc_t *handle, const atc_message_t *message)
+{
+    (void)handle;
+    (void)message;
+
+    cell_bt_unlinked();
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Event: text has come.
+ *
+ * @param[in,out] handle   The commands.
+ * @param[in]     message  The line, which does not say how long the text is: +QBTSPPREVDATA: "Hello"
+ */
+static void cell_quectel_on_text(atc_t *handle, const atc_message_t *message)
+{
+    const char *text = cell_value(message->line, 0U);
+    const char *end;
+
+    (void)handle;
+
+    text = &text[(*text == '"') ? 1 : 0];
+    end  = strrchr(text, '"');
+
+    if (end != NULL)
+    {
+        cell_bt_put(text, (size_t)(end - text));
+    }
+    else
+    {
+        /* shortcut: a line end in the text ends the line of the module as well. What came behind it in the
+           same packet is lost, until a module says how long the text is. */
+        cell_bt_put(text, strlen(text));
+        cell_bt_put("\n", 1U);
+    }
 }
 #endif
 

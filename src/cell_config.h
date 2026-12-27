@@ -58,7 +58,8 @@
 #define CELL_AUTO_ON            1
 
 /* What you need, 1 or 0. What is 0 is not compiled, and takes no flash and no RAM.
-   UDP, HTTP, FTP and MQTT use the connections of TCP and need it. */
+   UDP, HTTP, FTP and MQTT use the connections of TCP and need it. Bluetooth only
+   where your module has it: the README says which ones do. */
 #define CELL_USE_SMS            1
 #define CELL_USE_CALL           1
 #define CELL_USE_TCP            1
@@ -68,6 +69,7 @@
 #define CELL_USE_MQTT           1
 #define CELL_USE_FILE           1
 #define CELL_USE_AUDIO          1
+#define CELL_USE_BT             0
 
 /* Room for the text of one message that comes in, in bytes, 32 or more. A plain
    message has up to 160 characters, and a long one is put together from its parts.
@@ -77,6 +79,9 @@
 /* Room for one MQTT message that comes in, in bytes with its topic, 64 or more. A
    longer one reaches your cell_mqtt_cb() in pieces. */
 #define CELL_MQTT_SIZE          512U
+
+/* Room for what comes over Bluetooth until you read it, in bytes, 64 to 32768. */
+#define CELL_BT_SIZE            256U
 
 /* USER CODE END CELL_CONFIGURATION */
 

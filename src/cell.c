@@ -249,6 +249,9 @@ cell_err_t cell_off(void)
         {
             cell.priv.wanted = false;
             cell.priv.net    = false;
+#if (CELL_USE_BT != 0)
+            cell.priv.bt_wanted = false;
+#endif
 
             /* A command first: it lets the module leave the network and close its files. */
             err = cell_ask(CELL_ALIVE_MS);
@@ -1546,6 +1549,9 @@ static void cell_lost(void)
     cell.priv.recording = false;
     cell.priv.playing   = false;
 #endif
+#if (CELL_USE_BT != 0)
+    cell_bt_drop();
+#endif
 }
 
 /*****************************************************************************************************/
@@ -1580,6 +1586,9 @@ static void cell_watch(void)
 #endif
 #if (CELL_USE_SMS != 0)
         cell_sms_watch();
+#endif
+#if (CELL_USE_BT != 0)
+        cell_bt_watch();
 #endif
     }
     else
@@ -1726,6 +1735,14 @@ static bool cell_has_network(const char *name, bool *roaming)
 static void cell_tell(void)
 {
     /* What ends, from the inside out. Then what begins, from the outside in. */
+#if (CELL_USE_BT != 0)
+    if (cell.priv.told_bt && !cell.data.bt)
+    {
+        cell.priv.told_bt = false;
+        cell_event_cb(CELL_EVENT_BT_CLOSED);
+    }
+
+#endif
     if (cell.priv.told_online && !cell.data.online)
     {
         cell.priv.told_online = false;
@@ -1761,6 +1778,14 @@ static void cell_tell(void)
     {
         cell.priv.played = false;
         cell_event_cb(CELL_EVENT_PLAYED);
+    }
+#endif
+
+#if (CELL_USE_BT != 0)
+    if (!cell.priv.told_bt && cell.data.bt)
+    {
+        cell.priv.told_bt = true;
+        cell_event_cb(CELL_EVENT_BT_CONNECTED);
     }
 #endif
 }

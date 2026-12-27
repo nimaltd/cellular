@@ -1,6 +1,6 @@
 /**
  * @file        cell.h
- * @brief       SMS, calls, TCP, HTTP, FTP and MQTT over 2G and 4G modules, on the STM32 HAL.
+ * @brief       SMS, calls, TCP, HTTP, MQTT, Bluetooth and more over 2G and 4G modules, on the STM32 HAL.
  *
  * @author      Nima Askari (NimaLTD)
  * @website     https://nimaltd.com
@@ -99,6 +99,18 @@
 #error "CELL_USE_UDP needs CELL_USE_TCP"
 #endif
 
+#ifndef CELL_USE_BT
+#define CELL_USE_BT             0
+#endif
+
+#if (CELL_USE_BT != 0)
+#ifndef CELL_BT_SIZE
+#define CELL_BT_SIZE            256U
+#elif (CELL_BT_SIZE < 64U) || (CELL_BT_SIZE > 32768U)
+#error "CELL_BT_SIZE must be 64 to 32768"
+#endif
+#endif
+
 #if (CELL_USE_SMS != 0)
 #ifndef CELL_SMS_SIZE
 #error "CELL_SMS_SIZE is not defined. Add it to cell_config.h"
@@ -117,8 +129,9 @@
 
 /* Everything that depends on the settings is below them. */
 
-/** The smallest memory cell_init() takes. Half of it holds one line, and that of a message has 380. */
-#if (CELL_USE_SMS != 0)
+/** The smallest memory cell_init() takes. Half of it holds one line, and that of a message has 380. One
+    of Bluetooth may have about as many. */
+#if (CELL_USE_SMS != 0) || (CELL_USE_BT != 0)
 #define CELL_MEMORY_MIN         800U
 #else
 #define CELL_MEMORY_MIN         256U
@@ -141,6 +154,10 @@
 
 /** Parts of long messages that can wait for the rest of theirs. */
 #define CELL_SMS_PARTS          12U
+
+/** Room for the address of a Bluetooth device, and for its name, each with its end. */
+#define CELL_BT_ADDRESS_SIZE    18U
+#define CELL_BT_NAME_SIZE       32U
 
 /** What the library itself has room for: a command, an answer, and a piece of HTTP or FTP. */
 #define CELL_COMMAND_SIZE       224U
@@ -189,15 +206,17 @@ typedef enum
  */
 typedef enum
 {
-    CELL_EVENT_ON           = 1, /**< The module is on and set up.                                 */
-    CELL_EVENT_OFF          = 2, /**< It goes off, hangs or has restarted. If it holds the power of
-                                      your device, save now what has to stay.                      */
-    CELL_EVENT_REGISTERED   = 3, /**< A network has it: calls and messages work.                   */
-    CELL_EVENT_UNREGISTERED = 4, /**< No network has it any more.                                  */
-    CELL_EVENT_ONLINE       = 5, /**< It is on the internet.                                       */
-    CELL_EVENT_OFFLINE      = 6, /**< It is not any more.                                          */
-    CELL_EVENT_MQTT_CLOSED  = 7, /**< The MQTT server is gone. Connect again when online.          */
-    CELL_EVENT_PLAYED       = 8, /**< The file of cell_audio_play() has ended.                     */
+    CELL_EVENT_ON           = 1,  /**< The module is on and set up.                                */
+    CELL_EVENT_OFF          = 2,  /**< It goes off, hangs or has restarted. If it holds the power of
+                                       your device, save now what has to stay.                     */
+    CELL_EVENT_REGISTERED   = 3,  /**< A network has it: calls and messages work.                  */
+    CELL_EVENT_UNREGISTERED = 4,  /**< No network has it any more.                                 */
+    CELL_EVENT_ONLINE       = 5,  /**< It is on the internet.                                      */
+    CELL_EVENT_OFFLINE      = 6,  /**< It is not any more.                                         */
+    CELL_EVENT_MQTT_CLOSED  = 7,  /**< The MQTT server is gone. Connect again when online.         */
+    CELL_EVENT_PLAYED       = 8,  /**< The file of cell_audio_play() has ended.                    */
+    CELL_EVENT_BT_CONNECTED = 9,  /**< A Bluetooth device is connected.                            */
+    CELL_EVENT_BT_CLOSED    = 10, /**< It is not any more.                                         */
 
 } cell_event_t;
 
@@ -301,6 +320,19 @@ typedef struct
 } cell_mqtt_message_t;
 #endif
 
+#if (CELL_USE_BT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief A Bluetooth device that cell_bt_scan() has found.
+ */
+typedef struct
+{
+    char address[CELL_BT_ADDRESS_SIZE]; /**< Its address: "00:1A:7D:DA:71:11".                     */
+    char name[CELL_BT_NAME_SIZE];       /**< Its name, in UTF-8. Cut when long, empty for unknown. */
+
+} cell_bt_device_t;
+#endif
+
 /*****************************************************************************************************/
 /**
  * @brief What you may read at any time.
@@ -321,6 +353,10 @@ typedef struct
 #endif
 #if (CELL_USE_MQTT != 0)
     bool        mqtt;                     /**< The MQTT server is connected.                       */
+#endif
+#if (CELL_USE_BT != 0)
+    bool        bt;                       /**< A Bluetooth device is connected.                    */
+    char        bt_address[CELL_BT_ADDRESS_SIZE]; /**< Which one.                                  */
 #endif
 
 } cell_data_t;
@@ -525,6 +561,30 @@ typedef struct
     bool               recording;                  /**< cell_audio_record() runs.                  */
     bool               playing;                    /**< cell_audio_play() runs.                    */
     bool               played;                     /**< It has ended, and nobody was told.         */
+#endif
+
+#if (CELL_USE_BT != 0)
+    bool               bt_wanted;                  /**< The user wants Bluetooth.                  */
+    bool               bt_ready;                   /**< And the module has it on.                  */
+    uint32_t           bt_tried;                   /**< HAL_GetTick() when that was tried last.    */
+    char               bt_name[19];                /**< The name others see.                       */
+    char               bt_pin[5];                  /**< The PIN they need, or empty.               */
+    char               bt_target[CELL_BT_ADDRESS_SIZE]; /**< The device that is looked for.        */
+    char               bt_key[17];                 /**< Its PIN, or empty.                         */
+    uint8_t            bt_id;                      /**< Its number in the module, 0 for none.      */
+    uint8_t            bt_link;                    /**< That of the connection.                    */
+    uint8_t            bt_known;                   /**< How many devices have paired.              */
+    uint8_t            bt_waits;                   /**< What a call waits for, 0 once it is there. */
+    uint8_t            bt_asks;                    /**< What the module wants to know, or 0.       */
+    bool               bt_first;                   /**< The first bytes have yet to come.          */
+    cell_bt_device_t   *bt_list;                   /**< Where the devices go that are found.       */
+    uint8_t            bt_size;                    /**< The room there.                            */
+    uint8_t            bt_count;                   /**< How many are in it.                        */
+    uint8_t            bt_data[CELL_BT_SIZE];      /**< Bytes that came, round and round.          */
+    uint16_t           bt_out;                     /**< The next one to read.                      */
+    uint16_t           bt_len;                     /**< How many there are.                        */
+    bool               bt_lost;                    /**< Some did not fit.                          */
+    bool               told_bt;                    /**< What cell_event_cb() was told last.        */
 #endif
 
 } cell_priv_t;
@@ -954,6 +1014,56 @@ cell_err_t cell_audio_play(const char *name, bool call);
  * @brief Stop to record or to play.
  */
 cell_err_t cell_audio_stop(void);
+#endif
+
+#if (CELL_USE_BT != 0)
+/*****************************************************************************************************/
+/**
+ * @brief Turn Bluetooth on, so that others see the module by a name and can connect.
+ */
+cell_err_t cell_bt_on(const char *name, const char *pin);
+
+/*****************************************************************************************************/
+/**
+ * @brief Turn Bluetooth off.
+ */
+cell_err_t cell_bt_off(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Look for devices nearby, which takes 10 to 15 seconds.
+ */
+cell_err_t cell_bt_scan(cell_bt_device_t *devices, uint8_t size, uint8_t *count);
+
+/*****************************************************************************************************/
+/**
+ * @brief Connect to a device, and pair with it before that if need be.
+ */
+cell_err_t cell_bt_connect(const char *address, const char *pin);
+
+/*****************************************************************************************************/
+/**
+ * @brief Close the connection.
+ */
+cell_err_t cell_bt_disconnect(void);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send bytes to the device that is connected.
+ */
+cell_err_t cell_bt_send(const void *data, size_t len);
+
+/*****************************************************************************************************/
+/**
+ * @brief Get the bytes there are, or wait for some.
+ */
+cell_err_t cell_bt_receive(void *data, uint16_t size, uint16_t *len, uint32_t timeout_ms);
+
+/*****************************************************************************************************/
+/**
+ * @brief Forget every device that has paired.
+ */
+cell_err_t cell_bt_forget(void);
 #endif
 
 #ifdef __cplusplus
