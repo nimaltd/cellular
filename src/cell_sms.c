@@ -174,7 +174,7 @@ static void            cell_sms_mark(uint8_t index);
 /**
  * @brief Send a message of any length, in UTF-8. A long one goes in parts, which the other phone joins.
  *
- * @param[in] number  Who gets it: "+989121234567", or a short one such as "1111".
+ * @param[in] number  Who gets it: "+10000000000", or a short one such as "1111".
  * @param[in] text    The text. 160 plain characters are one message, or 70 when one of them is not in
  *                    the alphabet of GSM, as Persian ones are not.
  * @return CELL_ERR_NONE when the network has it, CELL_ERR_INVALID for a number with other characters,

@@ -208,7 +208,7 @@ typedef struct
  */
 typedef struct
 {
-    char        number[CELL_NUMBER_SIZE]; /**< Who sent it: "+989121234567", or a name.            */
+    char        number[CELL_NUMBER_SIZE]; /**< Who sent it: "+10000000000", or a name.             */
     cell_time_t time;                     /**< When the network got it.                            */
     bool        complete;                 /**< false when a part never came, or the text was cut.  */
     char        text[CELL_SMS_SIZE];      /**< The text, in UTF-8.                                 */

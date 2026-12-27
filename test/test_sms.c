@@ -33,8 +33,8 @@
 #define HELLO_OUT       "0011000B916407281553F80000AA0AE8329BFD4697D9EC37"
 
 /* The front of one: no centre, the kind, a sender, the protocol, the alphabet and the time. */
-#define FROM            "0B918919325476F8"
-#define FROM_OTHER      "0B918919325476F9"
+#define FROM            "0B912120550541F3"
+#define FROM_OTHER      "0B912120550541F4"
 #define AT_NOON         "62217221000041"
 #define PLAIN           "0004" FROM "0000" AT_NOON
 #define WIDE            "0004" FROM "0008" AT_NOON
@@ -99,7 +99,7 @@ static void there_and_back(const char *text, uint32_t messages)
     uint32_t    seen   = count;
     uint32_t    address;
 
-    ASSERT_OK(cell_sms_send("+989123456789", text));
+    ASSERT_OK(cell_sms_send("+120255501432", text));
     TEST_ASSERT_EQUAL_UINT32(messages, fake.sent_count - before);
 
     for (uint32_t i = 0U; i < messages; i++)
@@ -115,7 +115,7 @@ static void there_and_back(const char *text, uint32_t messages)
     process(1000U);
     TEST_ASSERT_EQUAL_UINT32(seen + 1U, count);
     TEST_ASSERT_EQUAL_STRING(text, last.text);
-    TEST_ASSERT_EQUAL_STRING("+989123456789", last.number);
+    TEST_ASSERT_EQUAL_STRING("+120255501432", last.number);
     TEST_ASSERT_TRUE(last.complete);
 }
 
@@ -272,7 +272,7 @@ static void test_send_refuses(void)
     begin();
     ASSERT_ERR(CELL_ERR_INVALID, cell_sms_send("", "a"));
     ASSERT_ERR(CELL_ERR_INVALID, cell_sms_send("+", "a"));
-    ASSERT_ERR(CELL_ERR_INVALID, cell_sms_send("+98 912", "a"));
+    ASSERT_ERR(CELL_ERR_INVALID, cell_sms_send("+1 000", "a"));
     ASSERT_ERR(CELL_ERR_INVALID, cell_sms_send("+123456789012345678901", "a"));
     ASSERT_OK(cell_sms_send("+12345678901234567890", "a"));
     ASSERT_OK(cell_sms_send("1", "a"));
@@ -512,12 +512,12 @@ static void test_receive_two_long_ones_at_once(void)
     process(200U);
     TEST_ASSERT_EQUAL_UINT32(1U, count);
     TEST_ASSERT_EQUAL_STRING("AD", last.text);
-    TEST_ASSERT_EQUAL_STRING("+98912345678", last.number);
+    TEST_ASSERT_EQUAL_STRING("+12025550143", last.number);
     fake_sms(5U, PART_OTHER "08" "050003070202" "8A");
     process(200U);
     TEST_ASSERT_EQUAL_UINT32(2U, count);
     TEST_ASSERT_EQUAL_STRING("BE", last.text);
-    TEST_ASSERT_EQUAL_STRING("+98912345679", last.number);
+    TEST_ASSERT_EQUAL_STRING("+12025550144", last.number);
     fake_sms(6U, PART "08" "050003080202" "8C");
     process(200U);
     TEST_ASSERT_EQUAL_UINT32(3U, count);

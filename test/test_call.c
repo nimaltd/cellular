@@ -28,7 +28,7 @@
  * ****************************************************************************************************
 */
 
-#define NUMBER          "+989121234567"
+#define NUMBER          "+10000000000"
 #define CLCC(state)     LINE("+CLCC: 1,1," state ",0,0,\"" NUMBER "\",145,\"\"")
 
 /* A key, as each module tells of it. */
@@ -41,7 +41,7 @@
  * ****************************************************************************************************
 */
 
-/* What was told: "INCOMING +989121234567 NONE +989121234567 ". */
+/* What was told: "INCOMING +10000000000 NONE +10000000000 ". */
 static char told[600];
 static char keys[40];
 
@@ -141,7 +141,7 @@ static void test_dial_refuses(void)
 {
     begin();
     ASSERT_ERR(CELL_ERR_INVALID, cell_call_dial(""));
-    ASSERT_ERR(CELL_ERR_INVALID, cell_call_dial("+98 912"));
+    ASSERT_ERR(CELL_ERR_INVALID, cell_call_dial("+1 000"));
     ASSERT_ERR(CELL_ERR_INVALID, cell_call_dial("123;"));
     ASSERT_ERR(CELL_ERR_INVALID, cell_call_dial("12345678901234567890123456789012345678901234567890"));
     ASSERT_HEARD(0U, "ATD*");

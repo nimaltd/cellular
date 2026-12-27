@@ -231,7 +231,7 @@ void cell_call_watch(void)
 
         if (cell_send("OK", CELL_ANSWER_MS, "AT+CLCC") == CELL_ERR_NONE)
         {
-            /* +CLCC: 1,1,4,0,0,"+989121234567",145 has the state third and the kind fourth. A 4G module
+            /* +CLCC: 1,1,4,0,0,"+10000000000",145 has the state third and the kind fourth. A 4G module
                lists its internet too, as another kind. */
             line = cell_find("+CLCC:");
 

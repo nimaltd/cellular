@@ -82,10 +82,10 @@ static void calls_for_on(cell_err_t expected)
     ASSERT_ERR(expected, cell_ussd("*100#", text, sizeof(text)));
     ASSERT_ERR(expected, cell_command("AT", "OK", NULL, 0U, 100U));
 #if (CELL_USE_SMS != 0)
-    ASSERT_ERR(expected, cell_sms_send("+989121234567", "hello"));
+    ASSERT_ERR(expected, cell_sms_send("+10000000000", "hello"));
 #endif
 #if (CELL_USE_CALL != 0)
-    ASSERT_ERR(expected, cell_call_dial("+989121234567"));
+    ASSERT_ERR(expected, cell_call_dial("+10000000000"));
     ASSERT_ERR(expected, cell_call_answer());
     ASSERT_ERR(expected, cell_call_end());
     ASSERT_ERR(expected, cell_call_keys("1"));

@@ -192,7 +192,7 @@ Then the module looks for a network by itself, which takes some seconds, or minu
 ```c
 if (cell_register(60000) == CELL_ERR_NONE)
 {
-    cell_sms_send("+989121234567", "I am here.");
+    cell_sms_send("+10000000000", "I am here.");
 }
 ```
 
@@ -340,7 +340,7 @@ How long the key is pressed is known for each family. A board that needs another
 ### SMS
 
 ```c
-cell_sms_send("+989121234567", "سلام، دمای گلخانه 24 درجه است.");
+cell_sms_send("+10000000000", "سلام، دمای گلخانه 24 درجه است.");
 ```
 
 The text is UTF-8, which your editor writes by itself. One message carries 160 plain characters, or 70 when one of them is not in the alphabet of GSM, as Persian and Russian letters and emojis are not. A longer text goes as several, and the other phone shows one.
@@ -365,7 +365,7 @@ void cell_call_cb(cell_call_t call, const char *number)
 {
     if (call == CELL_CALL_INCOMING)
     {
-        if (strcmp(number, "+989121234567") == 0)
+        if (strcmp(number, "+10000000000") == 0)
         {
             cell_call_answer();
         }
@@ -382,7 +382,7 @@ void cell_call_key_cb(char key)
 }
 ```
 
-`cell_call_dial("+989121234567")` calls somebody. `cell_call_cb()` tells how it goes on: `CELL_CALL_DIALING`, `CELL_CALL_RINGING`, `CELL_CALL_ACTIVE`, and `CELL_CALL_NONE` once it is over. `cell_call_keys("1#")` sends keys, for a menu at the other end.
+`cell_call_dial("+10000000000")` calls somebody. `cell_call_cb()` tells how it goes on: `CELL_CALL_DIALING`, `CELL_CALL_RINGING`, `CELL_CALL_ACTIVE`, and `CELL_CALL_NONE` once it is over. `cell_call_keys("1#")` sends keys, for a menu at the other end.
 
 ### The internet
 

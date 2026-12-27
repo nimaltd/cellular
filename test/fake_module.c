@@ -685,7 +685,7 @@ static bool obey_all(void)
     }
     else if (is_all("ATA"))
     {
-        fake.calls = LINE("+CLCC: 1,1,0,0,0,\"+989121234567\",145,\"\"");
+        fake.calls = LINE("+CLCC: 1,1,0,0,0,\"+10000000000\",145,\"\"");
         ends(true);
     }
     else if (is_all(IS_SIM800 ? "ATH" : "AT+CHUP"))
