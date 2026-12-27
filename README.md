@@ -81,7 +81,11 @@ Only the files the library needs are copied into your project, and the zip is le
 
 Run the same command again. Every file is replaced, and one you changed is saved to a `.bak` file first. Your settings in `cell_config.h` are kept.
 
-By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit.
+By default you get the newest code on `main`. To hold a project on one version, add `--ref` with a commit:
+
+```bash
+libnima nimaltd/cellular --ref 609838a
+```
 
 ### Or copy the files in by hand
 
