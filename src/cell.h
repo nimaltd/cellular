@@ -881,10 +881,17 @@ cell_err_t cell_ussd(const char *code, char *answer, size_t size);
 
 /*****************************************************************************************************/
 /**
- * @brief Send any other AT command, as atc_command() does.
+ * @brief Send any AT command, and get its answer.
  */
 cell_err_t cell_command(const char *command, const char *expect, char *answer, size_t size,
                         uint32_t timeout_ms);
+
+/*****************************************************************************************************/
+/**
+ * @brief Send any AT command, bytes once the module asks for them, and get the answer.
+ */
+cell_err_t cell_command_data(const char *command, const void *data, uint16_t len, const char *expect,
+                             char *answer, size_t size, uint32_t timeout_ms);
 
 /*****************************************************************************************************/
 /**

@@ -45,7 +45,8 @@ version 5".
   set of a phone, play and control its music, give its own calls to a headset, and send and
   get files.
 - Bluetooth Low Energy, with services of your own or those of a device nearby.
-- `cell_command()` for whatever else your module can do.
+- `cell_command()` for any other AT command and its answer, and `cell_command_data()` for
+  one that asks for bytes.
 - Unit tests, with CI on every commit.
 - `libnima.yml`, so [libNIMA](https://github.com/nimaltd/libNIMA) can install it.
 

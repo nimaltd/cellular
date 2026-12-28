@@ -23,14 +23,15 @@ You name your module in one line of a configuration file, and the same calls wor
 - [Files](#files-and-sound) in the module's memory, a recorder and a player, for the microphone and for a call
 - [Bluetooth](#bluetooth), for the modules that have it: a serial port without a wire, the calls and the music of a phone, a headset, and files
 - [Bluetooth Low Energy](#bluetooth-low-energy), for iPhones too: offer your own services, or use those of a sensor nearby
-- The time from the network or from a time server, codes such as `*100#`, and `cell_command()` for whatever else your module can do
+- The time from the network or from a time server, and [codes](#codes) such as `*100#`
+- [Any AT command](#any-at-command) of your module's manual, with its answer, for whatever this library has no function for
 - What you do not need is switched off, and takes no flash and no RAM
 - Every call returns an error that says what went wrong, and the server's own reason beside it
 - **No malloc.** You give it one array of 1024 bytes, and the rest is in your map file at build time
 - Nothing is read or parsed in an interrupt, and your callbacks are never called from one
 - Unit tested on every commit, against a module on the PC that answers as the makers' manuals say
 
-It has one module, so there is no handle: the calls are for the one you have, and `cell` is what it knows. There is no GNSS and no PPP in it. It has not run on every module of the lists below: tell me how yours does.
+It has one module, so there is no handle: the calls are for the one you have, and `cell` is what it knows. There is no PPP in it, and no GNSS but [by command](#any-at-command). It has not run on every module of the lists below: tell me how yours does.
 
 ---
 
@@ -803,7 +804,7 @@ Here too the makers differ:
 - What comes waits in `CELL_BT_SIZE` bytes until you read it. When more came than fits, you get what was there, then `CELL_ERR_LOST` once
 - A Quectel does not say how long a text is. When a phone sends a line end in the middle of one, what stands behind it is lost, so let the app send line by line
 - `CELL_ERR_TIMEOUT` from `cell_bt_connect()` is a device that is not there, and `CELL_ERR_REFUSED` one that does not want to or has another PIN
-- The phone book of a phone, which a SIM800 can read, is not in here. `cell_command()` reaches what your module can do beyond this
+- The phone book of a phone, which a SIM800 can read, is not in here. [`cell_command()`](#any-at-command) reaches what your module can do beyond this
 
 #### Calls over Bluetooth
 
@@ -963,19 +964,48 @@ if (cell_time_get(&now) == CELL_ERR_NONE)
 
 Most networks set the module's clock by themselves, to the time of the place with `now.zone` in quarters of an hour from UTC. `CELL_ERR_ERROR` means that yours did not. Then `cell_time_sync("pool.ntp.org")` sets it to UTC, once you are on the internet.
 
-### Codes, and every other command
+### Codes
 
 ```c
 char text[200];
 
 /* What is left on a prepaid card, for example. */
 cell_ussd("*100#", text, sizeof(text));
-
-/* Any command of your module's manual. This one asks how loud the speaker is. */
-cell_command("AT+CLVL?", "OK", text, sizeof(text), 1000);
 ```
 
-A menu is answered the same way: `cell_ussd("2", ...)`. `cell_command()` works as `atc_command()` does, and [atc's README](https://github.com/nimaltd/at-command#what-to-expect) says what to expect. Leave alone with it what the library has set: `AT+CREG`, `AT+CMGF`, `AT+CNMI`, `ATE`, and the internet.
+A menu is answered the same way: `cell_ussd("2", ...)`.
+
+### Any AT command
+
+Your module can do more than this library has functions for. Send it any command of its manual, and get the answer. This one asks a SIM7600 where it is:
+
+```c
+char text[200];
+
+cell_command("AT+CGPS=1", "OK", NULL, 0, 1000);
+
+/* text is "+CGPSINFO: 3113.343286,N,12121.234064,E,250311,072809.3,44.1,0.0,0" then. */
+if (cell_command("AT+CGPSINFO", "OK", text, sizeof(text), 1000) == CELL_ERR_NONE)
+{
+    printf("%s\n", text);
+}
+```
+
+`"OK"` is what ends it, and 1000 the milliseconds the module may take. `NULL, 0` is for an answer you do not need. When the module refuses, you get `CELL_ERR_ERROR`, and `cell.data.error` has the number it gave, or 0 when you gave no room for the answer.
+
+Some commands say `OK` first and the real result later. Expect the result then, such as `"+CDNSGIP:"` for `AT+CDNSGIP`. [atc's README](https://github.com/nimaltd/at-command#what-to-expect) has a table of them, and says how to name the lines that mean it failed.
+
+Other commands ask for bytes, with a `>` or a word such as `DOWNLOAD`. Give them along, and they go out at the right moment:
+
+```c
+/* What the module's own HTTP is to send, after AT+HTTPINIT. */
+cell_command_data("AT+HTTPDATA=5,1000", "hello", 5, "OK", NULL, 0, 2000);
+```
+
+- Call them from any thread, and from your callbacks except `cell_idle_cb()`. They wait until the module is free
+- Do not call atc's own functions for this module. They do not know what the library is doing with it, so your command could come between two of the library's
+- A line that comes by itself later on, and that the library does not know, is thrown away. So ask with `AT+CGPSINFO` each time, and do not let the module tell it every second
+- Leave alone what the library has set: `AT+CREG`, `AT+CMGF`, `AT+CNMI`, `ATE`, and the internet
 
 ### See what goes on
 
@@ -1035,7 +1065,8 @@ Start the RTOS first, and call every function from a thread, `cell_init()` inclu
 | `cell_err_t cell_time_get(cell_time_t *time)` | The module's clock |
 | `cell_err_t cell_time_sync(const char *server)` | Set it to UTC from a time server |
 | `cell_err_t cell_ussd(const char *code, char *answer, size_t size)` | Send a code such as `*100#` |
-| `cell_err_t cell_command(const char *command, const char *expect, char *answer, size_t size, uint32_t timeout_ms)` | Any other command |
+| `cell_err_t cell_command(const char *command, const char *expect, char *answer, size_t size, uint32_t timeout_ms)` | Send [any AT command](#any-at-command), and get its answer |
+| `cell_err_t cell_command_data(const char *command, const void *data, uint16_t len, const char *expect, char *answer, size_t size, uint32_t timeout_ms)` | The same, with bytes once the module asks for them |
 | `cell_err_t cell_sms_send(const char *number, const char *text)` | Send a message |
 | `cell_err_t cell_call_dial(const char *number)` | Call somebody |
 | `cell_err_t cell_call_answer(void)`, `cell_err_t cell_call_end(void)` | Answer a call, or end or refuse it |

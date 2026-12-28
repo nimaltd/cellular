@@ -585,7 +585,7 @@ cell_err_t cell_ussd(const char *code, char *answer, size_t size)
 
 /*****************************************************************************************************/
 /**
- * @brief Send any other AT command, as atc_command() does.
+ * @brief Send any AT command, and get its answer.
  *
  * @param[in]  command     The command, without its end: "AT+CLVL=80".
  * @param[in]  expect      What ends it: "OK", or a line such as "+CMGS:". Lines that mean it failed come
@@ -598,9 +598,29 @@ cell_err_t cell_ussd(const char *code, char *answer, size_t size)
 cell_err_t cell_command(const char *command, const char *expect, char *answer, size_t size,
                         uint32_t timeout_ms)
 {
+    return cell_command_data(command, NULL, 0U, expect, answer, size, timeout_ms);
+}
+
+/*****************************************************************************************************/
+/**
+ * @brief Send any AT command, bytes once the module asks for them, and get the answer.
+ *
+ * @param[in]  command     The command, without its end: "AT+HTTPDATA=5,1000".
+ * @param[in]  data        The bytes. They go out after a '>', a '@', CONNECT or DOWNLOAD. NULL for none.
+ * @param[in]  len         How many.
+ * @param[in]  expect      What ends it, as for cell_command().
+ * @param[out] answer      Where the lines of the answer go, NULL for nowhere.
+ * @param[in]  size        The room there.
+ * @param[in]  timeout_ms  How long the module may take for all of it.
+ * @return CELL_ERR_NONE, or the CELL_ERR_ value that says what went wrong.
+ */
+cell_err_t cell_command_data(const char *command, const void *data, uint16_t len, const char *expect,
+                             char *answer, size_t size, uint32_t timeout_ms)
+{
     cell_err_t err = CELL_ERR_MUTEX;
 
     assert_param(command != NULL);
+    assert_param((data != NULL) || (len == 0U));
     assert_param(expect != NULL);
 
     if (osal_mutex_lock(&cell.priv.mutex, HAL_MAX_DELAY) == OSAL_ERR_NONE)
@@ -609,7 +629,7 @@ cell_err_t cell_command(const char *command, const char *expect, char *answer, s
 
         if (err == CELL_ERR_NONE)
         {
-            err = cell_run(command, NULL, 0U, expect, answer, size, timeout_ms);
+            err = cell_run(command, data, len, expect, answer, size, timeout_ms);
         }
 
         osal_mutex_unlock(&cell.priv.mutex);

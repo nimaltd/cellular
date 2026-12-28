@@ -36,6 +36,18 @@
 #define GOES_OFF            (IS_SIM800 ? LINE("UNDER-VOLTAGE POWER DOWN") : IS_QUECTEL ? LINE("POWERED DOWN") \
                                        : LINE("NORMAL POWER DOWN"))
 
+/* Each family has a command of its own that takes bytes, and asks for them in its own way. */
+#if IS_SIM800
+#define TAKES_BYTES     "AT+FSWRITE=C:\\User\\mine,0,5,10"
+#define TOOK_THEM       "OK"
+#elif IS_QUECTEL
+#define TAKES_BYTES     "AT+QFUPL=\"mine\",5,10"
+#define TOOK_THEM       "+QFUPL:"
+#else
+#define TAKES_BYTES     "AT+CCERTDOWN=\"mine\",5"
+#define TOOK_THEM       "OK"
+#endif
+
 /*
  * ****************************************************************************************************
  * cell_init()
@@ -70,6 +82,9 @@ static void test_null_arguments(void)
     ASSERT_STOPS(cell_ussd("*100#", NULL, sizeof(answer)));
     ASSERT_STOPS(cell_command(NULL, "OK", answer, sizeof(answer), 100U));
     ASSERT_STOPS(cell_command("AT", NULL, answer, sizeof(answer), 100U));
+    ASSERT_STOPS(cell_command_data(NULL, "a", 1U, "OK", answer, sizeof(answer), 100U));
+    ASSERT_STOPS(cell_command_data("AT", NULL, 1U, "OK", answer, sizeof(answer), 100U));
+    ASSERT_STOPS(cell_command_data("AT", "a", 1U, NULL, answer, sizeof(answer), 100U));
 }
 
 /* Those that need a module that is on. */
@@ -84,6 +99,7 @@ static void calls_for_on(cell_err_t expected)
     ASSERT_ERR(expected, cell_time_sync("pool.ntp.org"));
     ASSERT_ERR(expected, cell_ussd("*100#", text, sizeof(text)));
     ASSERT_ERR(expected, cell_command("AT", "OK", NULL, 0U, 100U));
+    ASSERT_ERR(expected, cell_command_data("AT", "a", 1U, "OK", NULL, 0U, 100U));
 #if (CELL_USE_SMS != 0)
     ASSERT_ERR(expected, cell_sms_send("+10000000000", "hello"));
 #endif
@@ -1239,6 +1255,37 @@ static void test_command(void)
     ASSERT_ERR(CELL_ERR_TIMEOUT, cell_command("AT+CLVL=1", "OK", NULL, 0U, 1000U));
 }
 
+static void test_command_with_data(void)
+{
+    /* A zero and an OK in the middle are bytes like the others. */
+    static const uint8_t data[5] = {'O', 'K', 0U, '\r', 0xFFU};
+    const fake_file_t    *file;
+    char                 answer[64];
+
+    start();
+    ASSERT_OK(cell_command_data(TAKES_BYTES, data, sizeof(data), TOOK_THEM, answer, sizeof(answer), 1000U));
+    TEST_ASSERT_EQUAL_STRING(IS_QUECTEL ? "+QFUPL: 5,3f3f" : "", answer);
+    file = fake_file("mine", false);
+    TEST_ASSERT_NOT_NULL(file);
+    TEST_ASSERT_EQUAL_UINT32(sizeof(data), file->size);
+    TEST_ASSERT_EQUAL_MEMORY(data, file->data, sizeof(data));
+
+    /* Refused, so the bytes stay here and are not taken for a command. */
+    fake_forget();
+    fake_rule("AT+HTTPDATA=*", LINE("+CME ERROR: 3"));
+    ASSERT_ERR(CELL_ERR_ERROR, cell_command_data("AT+HTTPDATA=2,1000", "AT", 2U, "OK", answer, sizeof(answer),
+                                                 1000U));
+    TEST_ASSERT_EQUAL_UINT16(3U, cell.data.error);
+    TEST_ASSERT_EQUAL_STRING("AT+HTTPDATA=2,1000\n", fake_heard());
+
+    /* It never asks. */
+    fake_rule("AT+HTTPDATA=*", NULL);
+    ASSERT_ERR(CELL_ERR_TIMEOUT, cell_command_data("AT+HTTPDATA=2,1000", "AT", 2U, "OK", NULL, 0U, 1000U));
+
+    ASSERT_ERR(CELL_ERR_INVALID, cell_command_data("AT", data, 0U, "OK", NULL, 0U, 1000U));
+    ASSERT_OK(cell_command_data("AT", NULL, 0U, "OK", NULL, 0U, 1000U));
+}
+
 /*
  * ****************************************************************************************************
  * All of them
@@ -1328,4 +1375,5 @@ void run_core(void)
     RUN_TEST(test_ussd_that_does_not_fit);
     RUN_TEST(test_ussd_that_is_refused);
     RUN_TEST(test_command);
+    RUN_TEST(test_command_with_data);
 }
