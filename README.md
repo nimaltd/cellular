@@ -196,7 +196,7 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 
 `cell_irq()` keeps the receiver going, and reads nothing. **Without it, bytes are lost.** Another UART of yours that uses the same callback gets its own `if` there.
 
-The functions that end in `_cb` are yours to write, each once and anywhere in your code. One you leave out does nothing. They are called from `cell_process()`, so they may take their time and call every function of the library.
+The functions that end in `_cb` are yours to write, each once and anywhere in your code. One you leave out does nothing. They are called from `cell_process()`, so they may take their time and call every function of the library. [All of them are in one table](#callbacks).
 
 ### What happens, and when
 
@@ -1086,19 +1086,28 @@ Start the RTOS first, and call every function from a thread, `cell_init()` inclu
 | `cell_err_t cell_ble_write(const char *uuid, const void *data, uint16_t len)` | Set a value, and tell it, or write one of the other device |
 | `cell_err_t cell_ble_read(const char *uuid, void *data, uint16_t size, uint16_t *len)` | Get one |
 
-These are yours to write:
+### Callbacks
 
-| Callback | When |
-|---|---|
-| `void cell_event_cb(cell_event_t event)` | [Something changed](#what-happens-and-when) |
-| `void cell_sms_cb(const cell_sms_t *sms)` | A message came |
-| `void cell_call_cb(cell_call_t call, const char *number)` | A call goes another way |
-| `void cell_call_key_cb(char key)` | A key was pressed at the other end |
-| `void cell_mqtt_cb(const cell_mqtt_message_t *message)` | An MQTT message came |
-| `void cell_bt_phone_cb(cell_call_t call, const char *number)` | A call of the phone goes another way |
-| `void cell_bt_file_cb(const char *name)` | A file came over Bluetooth |
-| `void cell_ble_cb(const cell_ble_message_t *message)` | A value came over Bluetooth Low Energy |
-| `void cell_idle_cb(void)` | A call waits, bare metal. It may call no function of the library |
+All there are. They are yours to write, each once and anywhere in your code, and one you leave out does nothing:
+
+| Callback | When | It needs |
+|---|---|---|
+| `void cell_event_cb(cell_event_t event)` | [Something changed](#what-happens-and-when): the module, the network, the internet, a connection | |
+| `void cell_sms_cb(const cell_sms_t *sms)` | [An SMS](#sms) came | `CELL_USE_SMS` |
+| `void cell_call_cb(cell_call_t call, const char *number)` | [A call](#calls) comes in, is answered or is over | `CELL_USE_CALL` |
+| `void cell_call_key_cb(char key)` | A key was pressed at the other end of the call | `CELL_USE_CALL` |
+| `void cell_mqtt_cb(const cell_mqtt_message_t *message)` | [An MQTT message](#mqtt) came, or a piece of a long one | `CELL_USE_MQTT` |
+| `void cell_bt_phone_cb(cell_call_t call, const char *number)` | [A call of the phone](#calls-over-bluetooth) comes in, is answered or is over | `CELL_USE_BT_PHONE` |
+| `void cell_bt_file_cb(const char *name)` | [A file](#files-over-bluetooth) came over Bluetooth | `CELL_USE_BT_FILE` |
+| `void cell_ble_cb(const cell_ble_message_t *message)` | [A value](#bluetooth-low-energy) came over Bluetooth Low Energy | `CELL_USE_BLE` |
+| `void cell_idle_cb(void)` | [A call of yours waits](#how-long-a-call-takes), over and over until it is done | Bare metal, no RTOS |
+| `void atc_trace_cb(atc_t *handle, bool sent, const uint8_t *data, uint16_t len)` | [Bytes went out or came in](#see-what-goes-on). It is atc's | |
+
+What stands under "It needs" is a line of `cell_config.h` that has to be 1. Without it the callback is not there and is never called.
+
+The first eight come from `cell_process()`, and may call every function of the library. One exception: `cell_mqtt_cb()` also comes from an MQTT call that waits for the server, so of the MQTT calls it [may only publish with qos 0](#mqtt). `cell_idle_cb()` and `atc_trace_cb()` come in the middle of a call, so they may call no function of the library.
+
+### Errors
 
 | Error | Means |
 |---|---|
